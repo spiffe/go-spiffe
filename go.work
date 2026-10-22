@@ -15,7 +15,7 @@
 // been tagged. Consumers ignore `replace` directives in dependency go.mod files,
 // so the `require` line must point at a real tag by release time.
 
-go 1.24.0
+go 1.26.0
 
 use (
 	.

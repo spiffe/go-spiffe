@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/spiffe/go-spiffe/v2/internal/slogutil"
-	"github.com/spiffe/go-spiffe/v2/logger"
+	"github.com/spiffe/go-spiffe/lite/internal/slogutil"
+	"github.com/spiffe/go-spiffe/lite/logger"
 	"github.com/stretchr/testify/require"
 )
 
@@ -68,5 +68,5 @@ func TestWrapReportsCallerAsSource(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(buf.Bytes(), &record))
 	require.Equal(t, "slogutil_test.go", filepath.Base(record.Source.File))
-	require.Equal(t, "github.com/spiffe/go-spiffe/v2/internal/slogutil_test.TestWrapReportsCallerAsSource", record.Source.Function)
+	require.Equal(t, "github.com/spiffe/go-spiffe/lite/internal/slogutil_test.TestWrapReportsCallerAsSource", record.Source.Function)
 }

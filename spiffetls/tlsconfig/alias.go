@@ -38,6 +38,9 @@ var (
 	// AuthorizeID allows a specific SPIFFE ID.
 	AuthorizeID = lite.AuthorizeID
 
+	// AuthorizeIDPrefix allows any SPIFFE ID with the given ID prefix. A matching ID must be in the same trust domain and have either the same path as the prefix or a path with the prefix on a segment boundary. If the prefix has no path, no ID is authorized.
+	AuthorizeIDPrefix = lite.AuthorizeIDPrefix
+
 	// AuthorizeMemberOf allows any SPIFFE ID in the given trust domain.
 	AuthorizeMemberOf = lite.AuthorizeMemberOf
 
@@ -86,11 +89,17 @@ var (
 	// TLSServerConfig returns a TLS configuration which presents an X509-SVID to the client and does not require or verify client certificates.
 	TLSServerConfig = lite.TLSServerConfig
 
+	// VerifyConnection returns a VerifyConnection callback for tls.Config. It verifies and authorizes the peer X509-SVID on every handshake, including resumed sessions.
+	VerifyConnection = lite.VerifyConnection
+
 	// VerifyPeerCertificate returns a VerifyPeerCertificate callback for tls.Config. It uses the given bundle source and authorizer to verify and authorize X509-SVIDs provided by peers during the TLS handshake.
 	VerifyPeerCertificate = lite.VerifyPeerCertificate
 
 	// WithTrace will use the provided tracing callbacks when various TLS config functions gets invoked.
 	WithTrace = lite.WithTrace
+
+	// WrapVerifyConnection wraps a VerifyConnection callback, invoking it after SPIFFE authentication of the peer on every handshake, including resumed sessions. The wrapped callback receives the verified chains in VerifiedChains.
+	WrapVerifyConnection = lite.WrapVerifyConnection
 
 	// WrapVerifyPeerCertificate wraps a VerifyPeerCertificate callback, performing SPIFFE authentication against the peer certificates using the given bundle and authorizer. The wrapped callback will be passed the verified chains. Note: TLS clients must set `InsecureSkipVerify` when doing SPIFFE authentication to disable hostname verification.
 	WrapVerifyPeerCertificate = lite.WrapVerifyPeerCertificate

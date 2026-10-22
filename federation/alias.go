@@ -38,6 +38,9 @@ var (
 	// WithSPIFFEAuth authenticates the bundle endpoint with SPIFFE authentication using the provided root store. It validates that the endpoint presents the expected SPIFFE ID. This option cannot be used in conjuntion with WithWebPKIRoots option.
 	WithSPIFFEAuth = lite.WithSPIFFEAuth
 
+	// WithSlogger provides a *slog.Logger to the handler. A nil logger disables logging.
+	WithSlogger = lite.WithSlogger
+
 	// WithWebPKIRoots authenticates the bundle endpoint using Web PKI authentication using the provided X.509 root certificates instead of the system ones. This option cannot be used in conjuntion with WithSPIFFEAuth option.
 	WithWebPKIRoots = lite.WithWebPKIRoots
 )

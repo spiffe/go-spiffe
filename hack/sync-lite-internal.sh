@@ -30,5 +30,8 @@ sync() {
 
 sync lite/internal/test/ca.go internal/test/ca.go
 sync lite/internal/test/keys.go internal/test/keys.go
+sync lite/internal/test/mldsa.go internal/test/mldsa.go
+sync lite/internal/test/mldsa_stub.go internal/test/mldsa_stub.go
 sync lite/internal/x509util/util.go internal/x509util/util.go
 sync lite/internal/pemutil/pem.go internal/pemutil/pem.go
+sync lite/internal/slogutil/slogutil.go internal/slogutil/slogutil.go

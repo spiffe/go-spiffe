@@ -149,7 +149,6 @@ jobs:
   # way to say "all jobs from this action", which would be ideal.
   success:
     needs: [lint-linux, test-linux, lint-linux-go1-27, test-linux-go1-27, checks-linux, lint-windows, test-windows]
-
     runs-on: ubuntu-latest
     steps:
       - name: Shout it out
