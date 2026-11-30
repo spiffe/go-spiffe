@@ -23,6 +23,8 @@ const (
 	API_SubscribeToX509Bundles_FullMethodName = "/spiffe.broker.API/SubscribeToX509Bundles"
 	API_FetchJWTSVID_FullMethodName           = "/spiffe.broker.API/FetchJWTSVID"
 	API_SubscribeToJWTBundles_FullMethodName  = "/spiffe.broker.API/SubscribeToJWTBundles"
+	API_SubscribeToWITSVID_FullMethodName     = "/spiffe.broker.API/SubscribeToWITSVID"
+	API_SubscribeToWITBundles_FullMethodName  = "/spiffe.broker.API/SubscribeToWITBundles"
 )
 
 // APIClient is the client API for API service.
@@ -45,6 +47,21 @@ type APIClient interface {
 	// SPIFFE ID of the trust domain. As this information changes, subsequent
 	// messages will be streamed from the server.
 	SubscribeToJWTBundles(ctx context.Context, in *SubscribeToJWTBundlesRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[SubscribeToJWTBundlesResponse], error)
+	// Fetch WIT-SVIDs for all SPIFFE identities the referenced workload is
+	// entitled to. If an optional SPIFFE ID is requested, only the WIT-SVID
+	// for that SPIFFE ID is returned. As this information changes, subsequent
+	// messages will be streamed from the server.
+	//
+	// Must return Unimplemented where the Broker API endpoint does not support
+	// the WIT-SVID profile.
+	SubscribeToWITSVID(ctx context.Context, in *SubscribeToWITSVIDRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[SubscribeToWITSVIDResponse], error)
+	// Fetch the WIT bundles of the referenced workload, formatted as JWKS
+	// documents, keyed by the SPIFFE ID of the trust domain. As this
+	// information changes, subsequent messages will be streamed from the server.
+	//
+	// Must return Unimplemented where the Broker API endpoint does not support
+	// the WIT-SVID profile.
+	SubscribeToWITBundles(ctx context.Context, in *SubscribeToWITBundlesRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[SubscribeToWITBundlesResponse], error)
 }
 
 type aPIClient struct {
@@ -122,6 +139,44 @@ func (c *aPIClient) SubscribeToJWTBundles(ctx context.Context, in *SubscribeToJW
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type API_SubscribeToJWTBundlesClient = grpc.ServerStreamingClient[SubscribeToJWTBundlesResponse]
 
+func (c *aPIClient) SubscribeToWITSVID(ctx context.Context, in *SubscribeToWITSVIDRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[SubscribeToWITSVIDResponse], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &API_ServiceDesc.Streams[3], API_SubscribeToWITSVID_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[SubscribeToWITSVIDRequest, SubscribeToWITSVIDResponse]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type API_SubscribeToWITSVIDClient = grpc.ServerStreamingClient[SubscribeToWITSVIDResponse]
+
+func (c *aPIClient) SubscribeToWITBundles(ctx context.Context, in *SubscribeToWITBundlesRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[SubscribeToWITBundlesResponse], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &API_ServiceDesc.Streams[4], API_SubscribeToWITBundles_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[SubscribeToWITBundlesRequest, SubscribeToWITBundlesResponse]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type API_SubscribeToWITBundlesClient = grpc.ServerStreamingClient[SubscribeToWITBundlesResponse]
+
 // APIServer is the server API for API service.
 // All implementations must embed UnimplementedAPIServer
 // for forward compatibility.
@@ -142,6 +197,21 @@ type APIServer interface {
 	// SPIFFE ID of the trust domain. As this information changes, subsequent
 	// messages will be streamed from the server.
 	SubscribeToJWTBundles(*SubscribeToJWTBundlesRequest, grpc.ServerStreamingServer[SubscribeToJWTBundlesResponse]) error
+	// Fetch WIT-SVIDs for all SPIFFE identities the referenced workload is
+	// entitled to. If an optional SPIFFE ID is requested, only the WIT-SVID
+	// for that SPIFFE ID is returned. As this information changes, subsequent
+	// messages will be streamed from the server.
+	//
+	// Must return Unimplemented where the Broker API endpoint does not support
+	// the WIT-SVID profile.
+	SubscribeToWITSVID(*SubscribeToWITSVIDRequest, grpc.ServerStreamingServer[SubscribeToWITSVIDResponse]) error
+	// Fetch the WIT bundles of the referenced workload, formatted as JWKS
+	// documents, keyed by the SPIFFE ID of the trust domain. As this
+	// information changes, subsequent messages will be streamed from the server.
+	//
+	// Must return Unimplemented where the Broker API endpoint does not support
+	// the WIT-SVID profile.
+	SubscribeToWITBundles(*SubscribeToWITBundlesRequest, grpc.ServerStreamingServer[SubscribeToWITBundlesResponse]) error
 	mustEmbedUnimplementedAPIServer()
 }
 
@@ -163,6 +233,12 @@ func (UnimplementedAPIServer) FetchJWTSVID(context.Context, *FetchJWTSVIDRequest
 }
 func (UnimplementedAPIServer) SubscribeToJWTBundles(*SubscribeToJWTBundlesRequest, grpc.ServerStreamingServer[SubscribeToJWTBundlesResponse]) error {
 	return status.Errorf(codes.Unimplemented, "method SubscribeToJWTBundles not implemented")
+}
+func (UnimplementedAPIServer) SubscribeToWITSVID(*SubscribeToWITSVIDRequest, grpc.ServerStreamingServer[SubscribeToWITSVIDResponse]) error {
+	return status.Errorf(codes.Unimplemented, "method SubscribeToWITSVID not implemented")
+}
+func (UnimplementedAPIServer) SubscribeToWITBundles(*SubscribeToWITBundlesRequest, grpc.ServerStreamingServer[SubscribeToWITBundlesResponse]) error {
+	return status.Errorf(codes.Unimplemented, "method SubscribeToWITBundles not implemented")
 }
 func (UnimplementedAPIServer) mustEmbedUnimplementedAPIServer() {}
 func (UnimplementedAPIServer) testEmbeddedByValue()             {}
@@ -236,6 +312,28 @@ func _API_SubscribeToJWTBundles_Handler(srv interface{}, stream grpc.ServerStrea
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type API_SubscribeToJWTBundlesServer = grpc.ServerStreamingServer[SubscribeToJWTBundlesResponse]
 
+func _API_SubscribeToWITSVID_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(SubscribeToWITSVIDRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(APIServer).SubscribeToWITSVID(m, &grpc.GenericServerStream[SubscribeToWITSVIDRequest, SubscribeToWITSVIDResponse]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type API_SubscribeToWITSVIDServer = grpc.ServerStreamingServer[SubscribeToWITSVIDResponse]
+
+func _API_SubscribeToWITBundles_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(SubscribeToWITBundlesRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(APIServer).SubscribeToWITBundles(m, &grpc.GenericServerStream[SubscribeToWITBundlesRequest, SubscribeToWITBundlesResponse]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type API_SubscribeToWITBundlesServer = grpc.ServerStreamingServer[SubscribeToWITBundlesResponse]
+
 // API_ServiceDesc is the grpc.ServiceDesc for API service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -262,6 +360,16 @@ var API_ServiceDesc = grpc.ServiceDesc{
 		{
 			StreamName:    "SubscribeToJWTBundles",
 			Handler:       _API_SubscribeToJWTBundles_Handler,
+			ServerStreams: true,
+		},
+		{
+			StreamName:    "SubscribeToWITSVID",
+			Handler:       _API_SubscribeToWITSVID_Handler,
+			ServerStreams: true,
+		},
+		{
+			StreamName:    "SubscribeToWITBundles",
+			Handler:       _API_SubscribeToWITBundles_Handler,
 			ServerStreams: true,
 		},
 	},
