@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -684,6 +685,42 @@ func TestGetWITBundleForTrustDomain(t *testing.T) {
 	wb2, err = sb.GetWITBundleForTrustDomain(td2)
 	require.Nil(t, wb2)
 	require.EqualError(t, err, `spiffebundle: no WIT bundle for trust domain "domain2.test"`)
+}
+
+func TestGetBundleForTrustDomainConcurrentWithWriters(t *testing.T) {
+	// The Get*BundleForTrustDomain methods must not deadlock when they run
+	// concurrently with methods that modify the bundle.
+	sb := spiffebundle.New(td)
+
+	const iterations = 1000
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Go(func() {
+				for range iterations {
+					_, _ = sb.GetX509BundleForTrustDomain(td)
+					_, _ = sb.GetJWTBundleForTrustDomain(td)
+					_, _ = sb.GetWITBundleForTrustDomain(td)
+				}
+			})
+			wg.Go(func() {
+				for range iterations {
+					sb.SetX509Authorities([]*x509.Certificate{x509Cert1})
+					sb.SetJWTAuthorities(map[string]crypto.PublicKey{"key-1": "test-1"})
+					sb.SetWITAuthorities(map[string]crypto.PublicKey{"key-1": "test-1"})
+				}
+			})
+		}
+		wg.Wait()
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for concurrent bundle reads and writes; possible deadlock")
+	}
 }
 
 func TestMLDSAAuthorities(t *testing.T) {

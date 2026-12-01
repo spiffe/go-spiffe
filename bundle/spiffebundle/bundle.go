@@ -539,9 +539,6 @@ func (b *Bundle) GetBundleForTrustDomain(trustDomain spiffeid.TrustDomain) (*Bun
 // domain. It implements the x509bundle.Source interface. An error will be
 // returned if the trust domain does not match that of the bundle.
 func (b *Bundle) GetX509BundleForTrustDomain(trustDomain spiffeid.TrustDomain) (*x509bundle.Bundle, error) {
-	b.mtx.RLock()
-	defer b.mtx.RUnlock()
-
 	if b.trustDomain != trustDomain {
 		return nil, wrapSpiffebundleErr(fmt.Errorf("no X.509 bundle for trust domain %q", trustDomain))
 	}
@@ -553,9 +550,6 @@ func (b *Bundle) GetX509BundleForTrustDomain(trustDomain spiffeid.TrustDomain) (
 // It implements the jwtbundle.Source interface. An error will be returned if
 // the trust domain does not match that of the bundle.
 func (b *Bundle) GetJWTBundleForTrustDomain(trustDomain spiffeid.TrustDomain) (*jwtbundle.Bundle, error) {
-	b.mtx.RLock()
-	defer b.mtx.RUnlock()
-
 	if b.trustDomain != trustDomain {
 		return nil, wrapSpiffebundleErr(fmt.Errorf("no JWT bundle for trust domain %q", trustDomain))
 	}
@@ -575,9 +569,6 @@ func (b *Bundle) WITBundle() *witbundle.Bundle {
 // It implements the witbundle.Source interface. An error will be returned if
 // the trust domain does not match that of the bundle.
 func (b *Bundle) GetWITBundleForTrustDomain(trustDomain spiffeid.TrustDomain) (*witbundle.Bundle, error) {
-	b.mtx.RLock()
-	defer b.mtx.RUnlock()
-
 	if b.trustDomain != trustDomain {
 		return nil, wrapSpiffebundleErr(fmt.Errorf("no WIT bundle for trust domain %q", trustDomain))
 	}
