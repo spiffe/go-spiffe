@@ -525,9 +525,6 @@ func (b *Bundle) JWTBundle() *jwtbundle.Bundle {
 // domain. It implements the Source interface. An error will be returned if the
 // trust domain does not match that of the bundle.
 func (b *Bundle) GetBundleForTrustDomain(trustDomain spiffeid.TrustDomain) (*Bundle, error) {
-	b.mtx.RLock()
-	defer b.mtx.RUnlock()
-
 	if b.trustDomain != trustDomain {
 		return nil, wrapSpiffebundleErr(fmt.Errorf("no SPIFFE bundle for trust domain %q", trustDomain))
 	}
