@@ -181,12 +181,27 @@ func (c *Client) FetchJWTSVID(ctx context.Context, params jwtsvid.Params) (*jwts
 		return nil, err
 	}
 
-	svids, err := parseJWTSVIDs(resp, audience, true)
+	// Without a hint, only the first JWT-SVID is needed.
+	svids, err := parseJWTSVIDs(resp, audience, params.Hint == "")
 	if err != nil {
 		return nil, err
 	}
 
-	return svids[0], nil
+	return pickJWTSVID(svids, params.Hint)
+}
+
+// pickJWTSVID returns the first JWT-SVID, or with a hint, the first one
+// whose hint matches it.
+func pickJWTSVID(svids []*jwtsvid.SVID, hint string) (*jwtsvid.SVID, error) {
+	if hint == "" {
+		return svids[0], nil
+	}
+	for _, svid := range svids {
+		if svid.Hint == hint {
+			return svid, nil
+		}
+	}
+	return nil, fmt.Errorf("no JWT-SVID found with hint %q", hint)
 }
 
 // FetchJWTSVIDs fetches all JWT-SVIDs.
