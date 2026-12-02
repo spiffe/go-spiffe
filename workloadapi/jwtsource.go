@@ -58,7 +58,9 @@ func (s *JWTSource) Close() error {
 }
 
 // FetchJWTSVID fetches a JWT-SVID from the source with the given parameters.
-// It implements the jwtsvid.Source interface.
+// It implements the jwtsvid.Source interface. When params.Hint is set, the
+// JWT-SVID with that hint is returned, and the picker configured with
+// WithDefaultJWTSVIDPicker is not used.
 func (s *JWTSource) FetchJWTSVID(ctx context.Context, params jwtsvid.Params) (*jwtsvid.SVID, error) {
 	if err := s.checkClosed(); err != nil {
 		return nil, err
@@ -68,7 +70,7 @@ func (s *JWTSource) FetchJWTSVID(ctx context.Context, params jwtsvid.Params) (*j
 		svid *jwtsvid.SVID
 		err  error
 	)
-	if s.picker == nil {
+	if s.picker == nil || params.Hint != "" {
 		svid, err = s.watcher.client.FetchJWTSVID(ctx, params)
 	} else {
 		svids, err := s.watcher.client.FetchJWTSVIDs(ctx, params)

@@ -8,6 +8,7 @@ import (
 
 	"github.com/spiffe/go-spiffe/v2/internal/test"
 	"github.com/spiffe/go-spiffe/v2/internal/test/fakeworkloadapi"
+	"github.com/spiffe/go-spiffe/v2/proto/spiffe/workload"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"github.com/spiffe/go-spiffe/v2/svid/jwtsvid"
 	"github.com/spiffe/go-spiffe/v2/workloadapi"
@@ -155,4 +156,54 @@ func TestJWTSourceGetsUpdates(t *testing.T) {
 	// the bundle domain2.test is now available.
 	requireNoJWTBundle(t, source, domain1TD, `jwtbundle: no JWT bundle for trust domain "domain1.test"`)
 	requireJWTBundle(t, source, domain2TD, domain2Bundle)
+}
+
+func TestJWTSourceHintOverridesPicker(t *testing.T) {
+	// Time out the test after a minute if something goes wrong.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	api := fakeworkloadapi.New(t)
+	defer api.Stop()
+
+	td := spiffeid.RequireTrustDomainFromString("domain.test")
+	ca := test.NewCA(t, td)
+	api.SetJWTBundles(ca.JWTBundle())
+
+	audience := "spiffe://domain.test/audience"
+	internalSVID := ca.CreateJWTSVID(spiffeid.RequireFromPath(td, "/internal"), []string{audience}, test.WithHint("internal"))
+	externalSVID := ca.CreateJWTSVID(spiffeid.RequireFromPath(td, "/external"), []string{audience}, test.WithHint("external"))
+	api.SetJWTSVIDResponse(&workload.JWTSVIDResponse{
+		Svids: []*workload.JWTSVID{
+			{SpiffeId: internalSVID.ID.String(), Svid: internalSVID.Marshal(), Hint: internalSVID.Hint},
+			{SpiffeId: externalSVID.ID.String(), Svid: externalSVID.Marshal(), Hint: externalSVID.Hint},
+		},
+	})
+
+	// The picker always picks the internal JWT-SVID.
+	source, err := workloadapi.NewJWTSource(ctx, withAddr(api),
+		workloadapi.WithDefaultJWTSVIDPicker(func(svids []*jwtsvid.SVID) *jwtsvid.SVID {
+			for _, svid := range svids {
+				if svid.Hint == "internal" {
+					return svid
+				}
+			}
+			return nil
+		}))
+	require.NoError(t, err)
+	defer func() {
+		assert.NoError(t, source.Close())
+	}()
+
+	svid, err := source.FetchJWTSVID(ctx, jwtsvid.Params{Audience: audience})
+	require.NoError(t, err)
+	require.Equal(t, internalSVID.ID, svid.ID)
+
+	svid, err = source.FetchJWTSVID(ctx, jwtsvid.Params{Audience: audience, Hint: "external"})
+	require.NoError(t, err)
+	require.Equal(t, externalSVID.ID, svid.ID)
+	require.Equal(t, "external", svid.Hint)
+
+	_, err = source.FetchJWTSVID(ctx, jwtsvid.Params{Audience: audience, Hint: "other"})
+	require.EqualError(t, err, `no JWT-SVID found with hint "other"`)
 }
