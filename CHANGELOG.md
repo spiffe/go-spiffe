@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- Experimental `exp/proto/spiffe/wag` protobuf definitions for the Workload Endpoint and Broker Endpoint services of the SPIFFE Workload Authorization Grant (WAG) Profile
+
 ## [2.10.0] - 2026-11-27
 
 ### Added

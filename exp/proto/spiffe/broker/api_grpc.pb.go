@@ -2,7 +2,7 @@
 // versions:
 // - protoc-gen-go-grpc v1.5.1
 // - protoc             v6.30.2
-// source: api.proto
+// source: spiffe/broker/api.proto
 
 package broker
 
@@ -265,5 +265,5 @@ var API_ServiceDesc = grpc.ServiceDesc{
 			ServerStreams: true,
 		},
 	},
-	Metadata: "api.proto",
+	Metadata: "spiffe/broker/api.proto",
 }
