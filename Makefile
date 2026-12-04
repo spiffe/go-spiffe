@@ -81,6 +81,7 @@ golangci_lint_bin = $(golangci_lint_dir)/golangci-lint
 apiprotos := \
 	proto/spiffe/workload/workload.proto \
 	exp/proto/spiffe/broker/api.proto \
+	exp/proto/spiffe/wag/wag.proto \
 
 #############################################################################
 # Toolchain
@@ -154,19 +155,27 @@ test: | go-check
 .PHONY: generate
 generate: $(apiprotos:.proto=.pb.go) $(apiprotos:.proto=_grpc.pb.go)
 
+# The directory protoc runs in and resolves imports from. A proto is
+# registered under its path relative to this directory. By default it is the
+# directory of the proto itself. The experimental protos are compiled from
+# exp/proto, so that they can import each other by path (e.g.
+# "spiffe/broker/api.proto").
+proto_root = $(dir $<)
+exp/proto/%: proto_root = exp/proto/
+
 %_grpc.pb.go: %.proto $(protoc_bin) $(protoc_gen_go_grpc_bin) FORCE
 	@echo "compiling proto $<..."
-	@cd "$(dir $<)" && PATH="$(protoc_gen_go_grpc_dir):$(PATH)" \
-		$(protoc_bin) \
+	@cd "$(proto_root)" && PATH="$(protoc_gen_go_grpc_dir):$(PATH)" \
+		$(protoc_bin) -I. \
 		--go-grpc_out=. --go-grpc_opt=paths=source_relative \
-		$(notdir $<)
+		$(patsubst $(proto_root)%,%,$<)
 
 %.pb.go: %.proto $(protoc_bin) $(protoc_gen_go_bin) FORCE
 	@echo "compiling gRPC $<..."
-	@cd "$(dir $<)" && PATH="$(protoc_gen_go_dir):$(PATH)" \
-		$(protoc_bin) \
+	@cd "$(proto_root)" && PATH="$(protoc_gen_go_dir):$(PATH)" \
+		$(protoc_bin) -I. \
 		--go_out=. --go_opt=paths=source_relative \
-		$(notdir $<)
+		$(patsubst $(proto_root)%,%,$<)
 
 $(protoc_bin):
 	@echo "Installing protoc $(protoc_version)..."
