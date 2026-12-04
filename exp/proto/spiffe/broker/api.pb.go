@@ -894,6 +894,280 @@ func (x *SubscribeToJWTBundlesResponse) GetBundles() map[string][]byte {
 	return nil
 }
 
+// The SubscribeToWITSVIDRequest message conveys parameters for requesting WIT-SVIDs.
+type SubscribeToWITSVIDRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Required. The reference identifying the workload.
+	Reference *WorkloadReference `protobuf:"bytes,1,opt,name=reference,proto3" json:"reference,omitempty"`
+	// Optional. The requested SPIFFE ID for the WIT-SVID. If unset, all
+	// WIT-SVIDs to which the workload is entitled are requested.
+	SpiffeId      string `protobuf:"bytes,2,opt,name=spiffe_id,json=spiffeId,proto3" json:"spiffe_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SubscribeToWITSVIDRequest) Reset() {
+	*x = SubscribeToWITSVIDRequest{}
+	mi := &file_api_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SubscribeToWITSVIDRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SubscribeToWITSVIDRequest) ProtoMessage() {}
+
+func (x *SubscribeToWITSVIDRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SubscribeToWITSVIDRequest.ProtoReflect.Descriptor instead.
+func (*SubscribeToWITSVIDRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *SubscribeToWITSVIDRequest) GetReference() *WorkloadReference {
+	if x != nil {
+		return x.Reference
+	}
+	return nil
+}
+
+func (x *SubscribeToWITSVIDRequest) GetSpiffeId() string {
+	if x != nil {
+		return x.SpiffeId
+	}
+	return ""
+}
+
+// The SubscribeToWITSVIDResponse message carries WIT-SVIDs.
+type SubscribeToWITSVIDResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Required. A list of WITSVID messages, each of which includes a single
+	// WIT-SVID and its private key.
+	Svids         []*WITSVID `protobuf:"bytes,1,rep,name=svids,proto3" json:"svids,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SubscribeToWITSVIDResponse) Reset() {
+	*x = SubscribeToWITSVIDResponse{}
+	mi := &file_api_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SubscribeToWITSVIDResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SubscribeToWITSVIDResponse) ProtoMessage() {}
+
+func (x *SubscribeToWITSVIDResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SubscribeToWITSVIDResponse.ProtoReflect.Descriptor instead.
+func (*SubscribeToWITSVIDResponse) Descriptor() ([]byte, []int) {
+	return file_api_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *SubscribeToWITSVIDResponse) GetSvids() []*WITSVID {
+	if x != nil {
+		return x.Svids
+	}
+	return nil
+}
+
+// The WITSVID message carries a single WIT-SVID and its private key.
+type WITSVID struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Required. The SPIFFE ID of the WIT-SVID.
+	SpiffeId string `protobuf:"bytes,1,opt,name=spiffe_id,json=spiffeId,proto3" json:"spiffe_id,omitempty"`
+	// Required. Encoded WIT-SVID using JWS Compact Serialization.
+	WitSvid string `protobuf:"bytes,2,opt,name=wit_svid,json=witSvid,proto3" json:"wit_svid,omitempty"`
+	// Required. JWK (RFC 7517) encoded private key for the WIT-SVID.
+	WitSvidKey string `protobuf:"bytes,3,opt,name=wit_svid_key,json=witSvidKey,proto3" json:"wit_svid_key,omitempty"`
+	// Optional. An operator-specified string used to provide guidance on how this
+	// identity should be used by a workload when more than one SVID is returned.
+	// For example, `internal` and `external` to indicate an SVID for internal or
+	// external use, respectively.
+	Hint          string `protobuf:"bytes,4,opt,name=hint,proto3" json:"hint,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WITSVID) Reset() {
+	*x = WITSVID{}
+	mi := &file_api_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WITSVID) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WITSVID) ProtoMessage() {}
+
+func (x *WITSVID) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WITSVID.ProtoReflect.Descriptor instead.
+func (*WITSVID) Descriptor() ([]byte, []int) {
+	return file_api_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *WITSVID) GetSpiffeId() string {
+	if x != nil {
+		return x.SpiffeId
+	}
+	return ""
+}
+
+func (x *WITSVID) GetWitSvid() string {
+	if x != nil {
+		return x.WitSvid
+	}
+	return ""
+}
+
+func (x *WITSVID) GetWitSvidKey() string {
+	if x != nil {
+		return x.WitSvidKey
+	}
+	return ""
+}
+
+func (x *WITSVID) GetHint() string {
+	if x != nil {
+		return x.Hint
+	}
+	return ""
+}
+
+// The SubscribeToWITBundlesRequest message conveys parameters for requesting WIT bundles.
+type SubscribeToWITBundlesRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Required. The reference identifying the workload.
+	Reference     *WorkloadReference `protobuf:"bytes,1,opt,name=reference,proto3" json:"reference,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SubscribeToWITBundlesRequest) Reset() {
+	*x = SubscribeToWITBundlesRequest{}
+	mi := &file_api_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SubscribeToWITBundlesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SubscribeToWITBundlesRequest) ProtoMessage() {}
+
+func (x *SubscribeToWITBundlesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SubscribeToWITBundlesRequest.ProtoReflect.Descriptor instead.
+func (*SubscribeToWITBundlesRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *SubscribeToWITBundlesRequest) GetReference() *WorkloadReference {
+	if x != nil {
+		return x.Reference
+	}
+	return nil
+}
+
+// The SubscribeToWITBundlesResponse message conveys WIT bundles.
+type SubscribeToWITBundlesResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Required. WIT trust bundles belonging to trust domains that the workload
+	// should trust, keyed by the SPIFFE ID of the trust domain. Bundles are
+	// encoded in JWK Set (RFC 7517) format. Each JWK MUST specify the `kid`
+	// member with a unique identifier for the key.
+	Bundles       map[string]string `protobuf:"bytes,1,rep,name=bundles,proto3" json:"bundles,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SubscribeToWITBundlesResponse) Reset() {
+	*x = SubscribeToWITBundlesResponse{}
+	mi := &file_api_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SubscribeToWITBundlesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SubscribeToWITBundlesResponse) ProtoMessage() {}
+
+func (x *SubscribeToWITBundlesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SubscribeToWITBundlesResponse.ProtoReflect.Descriptor instead.
+func (*SubscribeToWITBundlesResponse) Descriptor() ([]byte, []int) {
+	return file_api_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *SubscribeToWITBundlesResponse) GetBundles() map[string]string {
+	if x != nil {
+		return x.Bundles
+	}
+	return nil
+}
+
 var File_api_proto protoreflect.FileDescriptor
 
 const file_api_proto_rawDesc = "" +
@@ -952,12 +1226,32 @@ const file_api_proto_rawDesc = "" +
 	"\abundles\x18\x01 \x03(\v29.spiffe.broker.SubscribeToJWTBundlesResponse.BundlesEntryR\abundles\x1a:\n" +
 	"\fBundlesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x012\xbd\x03\n" +
+	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x01\"x\n" +
+	"\x19SubscribeToWITSVIDRequest\x12>\n" +
+	"\treference\x18\x01 \x01(\v2 .spiffe.broker.WorkloadReferenceR\treference\x12\x1b\n" +
+	"\tspiffe_id\x18\x02 \x01(\tR\bspiffeId\"J\n" +
+	"\x1aSubscribeToWITSVIDResponse\x12,\n" +
+	"\x05svids\x18\x01 \x03(\v2\x16.spiffe.broker.WITSVIDR\x05svids\"w\n" +
+	"\aWITSVID\x12\x1b\n" +
+	"\tspiffe_id\x18\x01 \x01(\tR\bspiffeId\x12\x19\n" +
+	"\bwit_svid\x18\x02 \x01(\tR\awitSvid\x12 \n" +
+	"\fwit_svid_key\x18\x03 \x01(\tR\n" +
+	"witSvidKey\x12\x12\n" +
+	"\x04hint\x18\x04 \x01(\tR\x04hint\"^\n" +
+	"\x1cSubscribeToWITBundlesRequest\x12>\n" +
+	"\treference\x18\x01 \x01(\v2 .spiffe.broker.WorkloadReferenceR\treference\"\xb0\x01\n" +
+	"\x1dSubscribeToWITBundlesResponse\x12S\n" +
+	"\abundles\x18\x01 \x03(\v29.spiffe.broker.SubscribeToWITBundlesResponse.BundlesEntryR\abundles\x1a:\n" +
+	"\fBundlesEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x012\xa0\x05\n" +
 	"\x03API\x12n\n" +
 	"\x13SubscribeToX509SVID\x12).spiffe.broker.SubscribeToX509SVIDRequest\x1a*.spiffe.broker.SubscribeToX509SVIDResponse0\x01\x12w\n" +
 	"\x16SubscribeToX509Bundles\x12,.spiffe.broker.SubscribeToX509BundlesRequest\x1a-.spiffe.broker.SubscribeToX509BundlesResponse0\x01\x12W\n" +
 	"\fFetchJWTSVID\x12\".spiffe.broker.FetchJWTSVIDRequest\x1a#.spiffe.broker.FetchJWTSVIDResponse\x12t\n" +
-	"\x15SubscribeToJWTBundles\x12+.spiffe.broker.SubscribeToJWTBundlesRequest\x1a,.spiffe.broker.SubscribeToJWTBundlesResponse0\x01B?Z=github.com/spiffe/go-spiffe/v2/exp/proto/spiffe/broker;brokerb\x06proto3"
+	"\x15SubscribeToJWTBundles\x12+.spiffe.broker.SubscribeToJWTBundlesRequest\x1a,.spiffe.broker.SubscribeToJWTBundlesResponse0\x01\x12k\n" +
+	"\x12SubscribeToWITSVID\x12(.spiffe.broker.SubscribeToWITSVIDRequest\x1a).spiffe.broker.SubscribeToWITSVIDResponse0\x01\x12t\n" +
+	"\x15SubscribeToWITBundles\x12+.spiffe.broker.SubscribeToWITBundlesRequest\x1a,.spiffe.broker.SubscribeToWITBundlesResponse0\x01B?Z=github.com/spiffe/go-spiffe/v2/exp/proto/spiffe/broker;brokerb\x06proto3"
 
 var (
 	file_api_proto_rawDescOnce sync.Once
@@ -971,7 +1265,7 @@ func file_api_proto_rawDescGZIP() []byte {
 	return file_api_proto_rawDescData
 }
 
-var file_api_proto_msgTypes = make([]protoimpl.MessageInfo, 18)
+var file_api_proto_msgTypes = make([]protoimpl.MessageInfo, 24)
 var file_api_proto_goTypes = []any{
 	(*WorkloadReference)(nil),              // 0: spiffe.broker.WorkloadReference
 	(*WorkloadPIDReference)(nil),           // 1: spiffe.broker.WorkloadPIDReference
@@ -988,37 +1282,51 @@ var file_api_proto_goTypes = []any{
 	(*JWTSVID)(nil),                        // 12: spiffe.broker.JWTSVID
 	(*SubscribeToJWTBundlesRequest)(nil),   // 13: spiffe.broker.SubscribeToJWTBundlesRequest
 	(*SubscribeToJWTBundlesResponse)(nil),  // 14: spiffe.broker.SubscribeToJWTBundlesResponse
-	nil,                                    // 15: spiffe.broker.SubscribeToX509SVIDResponse.FederatedBundlesEntry
-	nil,                                    // 16: spiffe.broker.SubscribeToX509BundlesResponse.BundlesEntry
-	nil,                                    // 17: spiffe.broker.SubscribeToJWTBundlesResponse.BundlesEntry
-	(*anypb.Any)(nil),                      // 18: google.protobuf.Any
+	(*SubscribeToWITSVIDRequest)(nil),      // 15: spiffe.broker.SubscribeToWITSVIDRequest
+	(*SubscribeToWITSVIDResponse)(nil),     // 16: spiffe.broker.SubscribeToWITSVIDResponse
+	(*WITSVID)(nil),                        // 17: spiffe.broker.WITSVID
+	(*SubscribeToWITBundlesRequest)(nil),   // 18: spiffe.broker.SubscribeToWITBundlesRequest
+	(*SubscribeToWITBundlesResponse)(nil),  // 19: spiffe.broker.SubscribeToWITBundlesResponse
+	nil,                                    // 20: spiffe.broker.SubscribeToX509SVIDResponse.FederatedBundlesEntry
+	nil,                                    // 21: spiffe.broker.SubscribeToX509BundlesResponse.BundlesEntry
+	nil,                                    // 22: spiffe.broker.SubscribeToJWTBundlesResponse.BundlesEntry
+	nil,                                    // 23: spiffe.broker.SubscribeToWITBundlesResponse.BundlesEntry
+	(*anypb.Any)(nil),                      // 24: google.protobuf.Any
 }
 var file_api_proto_depIdxs = []int32{
-	18, // 0: spiffe.broker.WorkloadReference.reference:type_name -> google.protobuf.Any
+	24, // 0: spiffe.broker.WorkloadReference.reference:type_name -> google.protobuf.Any
 	2,  // 1: spiffe.broker.KubernetesObjectReference.type:type_name -> spiffe.broker.KubernetesObjectType
 	3,  // 2: spiffe.broker.KubernetesObjectReference.key:type_name -> spiffe.broker.KubernetesObjectKey
 	0,  // 3: spiffe.broker.SubscribeToX509SVIDRequest.reference:type_name -> spiffe.broker.WorkloadReference
 	7,  // 4: spiffe.broker.SubscribeToX509SVIDResponse.svids:type_name -> spiffe.broker.X509SVID
-	15, // 5: spiffe.broker.SubscribeToX509SVIDResponse.federated_bundles:type_name -> spiffe.broker.SubscribeToX509SVIDResponse.FederatedBundlesEntry
+	20, // 5: spiffe.broker.SubscribeToX509SVIDResponse.federated_bundles:type_name -> spiffe.broker.SubscribeToX509SVIDResponse.FederatedBundlesEntry
 	0,  // 6: spiffe.broker.SubscribeToX509BundlesRequest.reference:type_name -> spiffe.broker.WorkloadReference
-	16, // 7: spiffe.broker.SubscribeToX509BundlesResponse.bundles:type_name -> spiffe.broker.SubscribeToX509BundlesResponse.BundlesEntry
+	21, // 7: spiffe.broker.SubscribeToX509BundlesResponse.bundles:type_name -> spiffe.broker.SubscribeToX509BundlesResponse.BundlesEntry
 	0,  // 8: spiffe.broker.FetchJWTSVIDRequest.reference:type_name -> spiffe.broker.WorkloadReference
 	12, // 9: spiffe.broker.FetchJWTSVIDResponse.svids:type_name -> spiffe.broker.JWTSVID
 	0,  // 10: spiffe.broker.SubscribeToJWTBundlesRequest.reference:type_name -> spiffe.broker.WorkloadReference
-	17, // 11: spiffe.broker.SubscribeToJWTBundlesResponse.bundles:type_name -> spiffe.broker.SubscribeToJWTBundlesResponse.BundlesEntry
-	5,  // 12: spiffe.broker.API.SubscribeToX509SVID:input_type -> spiffe.broker.SubscribeToX509SVIDRequest
-	8,  // 13: spiffe.broker.API.SubscribeToX509Bundles:input_type -> spiffe.broker.SubscribeToX509BundlesRequest
-	10, // 14: spiffe.broker.API.FetchJWTSVID:input_type -> spiffe.broker.FetchJWTSVIDRequest
-	13, // 15: spiffe.broker.API.SubscribeToJWTBundles:input_type -> spiffe.broker.SubscribeToJWTBundlesRequest
-	6,  // 16: spiffe.broker.API.SubscribeToX509SVID:output_type -> spiffe.broker.SubscribeToX509SVIDResponse
-	9,  // 17: spiffe.broker.API.SubscribeToX509Bundles:output_type -> spiffe.broker.SubscribeToX509BundlesResponse
-	11, // 18: spiffe.broker.API.FetchJWTSVID:output_type -> spiffe.broker.FetchJWTSVIDResponse
-	14, // 19: spiffe.broker.API.SubscribeToJWTBundles:output_type -> spiffe.broker.SubscribeToJWTBundlesResponse
-	16, // [16:20] is the sub-list for method output_type
-	12, // [12:16] is the sub-list for method input_type
-	12, // [12:12] is the sub-list for extension type_name
-	12, // [12:12] is the sub-list for extension extendee
-	0,  // [0:12] is the sub-list for field type_name
+	22, // 11: spiffe.broker.SubscribeToJWTBundlesResponse.bundles:type_name -> spiffe.broker.SubscribeToJWTBundlesResponse.BundlesEntry
+	0,  // 12: spiffe.broker.SubscribeToWITSVIDRequest.reference:type_name -> spiffe.broker.WorkloadReference
+	17, // 13: spiffe.broker.SubscribeToWITSVIDResponse.svids:type_name -> spiffe.broker.WITSVID
+	0,  // 14: spiffe.broker.SubscribeToWITBundlesRequest.reference:type_name -> spiffe.broker.WorkloadReference
+	23, // 15: spiffe.broker.SubscribeToWITBundlesResponse.bundles:type_name -> spiffe.broker.SubscribeToWITBundlesResponse.BundlesEntry
+	5,  // 16: spiffe.broker.API.SubscribeToX509SVID:input_type -> spiffe.broker.SubscribeToX509SVIDRequest
+	8,  // 17: spiffe.broker.API.SubscribeToX509Bundles:input_type -> spiffe.broker.SubscribeToX509BundlesRequest
+	10, // 18: spiffe.broker.API.FetchJWTSVID:input_type -> spiffe.broker.FetchJWTSVIDRequest
+	13, // 19: spiffe.broker.API.SubscribeToJWTBundles:input_type -> spiffe.broker.SubscribeToJWTBundlesRequest
+	15, // 20: spiffe.broker.API.SubscribeToWITSVID:input_type -> spiffe.broker.SubscribeToWITSVIDRequest
+	18, // 21: spiffe.broker.API.SubscribeToWITBundles:input_type -> spiffe.broker.SubscribeToWITBundlesRequest
+	6,  // 22: spiffe.broker.API.SubscribeToX509SVID:output_type -> spiffe.broker.SubscribeToX509SVIDResponse
+	9,  // 23: spiffe.broker.API.SubscribeToX509Bundles:output_type -> spiffe.broker.SubscribeToX509BundlesResponse
+	11, // 24: spiffe.broker.API.FetchJWTSVID:output_type -> spiffe.broker.FetchJWTSVIDResponse
+	14, // 25: spiffe.broker.API.SubscribeToJWTBundles:output_type -> spiffe.broker.SubscribeToJWTBundlesResponse
+	16, // 26: spiffe.broker.API.SubscribeToWITSVID:output_type -> spiffe.broker.SubscribeToWITSVIDResponse
+	19, // 27: spiffe.broker.API.SubscribeToWITBundles:output_type -> spiffe.broker.SubscribeToWITBundlesResponse
+	22, // [22:28] is the sub-list for method output_type
+	16, // [16:22] is the sub-list for method input_type
+	16, // [16:16] is the sub-list for extension type_name
+	16, // [16:16] is the sub-list for extension extendee
+	0,  // [0:16] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_init() }
@@ -1032,7 +1340,7 @@ func file_api_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_rawDesc), len(file_api_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   18,
+			NumMessages:   24,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
