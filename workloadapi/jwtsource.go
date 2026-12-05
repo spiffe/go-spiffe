@@ -105,9 +105,14 @@ func (s *JWTSource) GetJWTBundleForTrustDomain(trustDomain spiffeid.TrustDomain)
 }
 
 // WaitUntilUpdated waits until the source is updated or the context is done,
-// in which case ctx.Err() is returned.
+// in which case ctx.Err() is returned. If the source is closed, or is closed
+// while waiting, an error is returned.
 func (s *JWTSource) WaitUntilUpdated(ctx context.Context) error {
-	return s.watcher.WaitUntilUpdated(ctx)
+	err := s.watcher.WaitUntilUpdated(ctx)
+	if errors.Is(err, errSourceClosed) {
+		return wrapJwtsourceErr(err)
+	}
+	return err
 }
 
 // Updated returns a channel that is sent on whenever the source is updated.

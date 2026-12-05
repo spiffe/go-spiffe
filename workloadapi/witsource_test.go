@@ -122,6 +122,9 @@ func TestWITSourceClose(t *testing.T) {
 
 		_, err = src.GetWITBundleForTrustDomain(witTD)
 		require.EqualError(t, err, "witsource: source is closed")
+
+		err = src.WaitUntilUpdated(t.Context())
+		require.EqualError(t, err, "witsource: source is closed")
 	})
 
 	t.Run("idempotent", func(t *testing.T) {
