@@ -723,6 +723,38 @@ func TestGetBundleForTrustDomainConcurrentWithWriters(t *testing.T) {
 	}
 }
 
+func TestEqualConcurrentWithWriters(t *testing.T) {
+	// Equal must be safe to call while either bundle is being modified.
+	ca := test.NewCA(t, td)
+	a := spiffebundle.New(td)
+	b := spiffebundle.New(td)
+
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for range 1000 {
+				_ = a.Equal(b)
+				_ = b.Equal(a)
+			}
+		})
+		wg.Go(func() {
+			for range 1000 {
+				a.SetX509Authorities(ca.X509Authorities())
+				a.SetJWTAuthorities(ca.JWTAuthorities())
+				a.SetWITAuthorities(ca.JWTAuthorities())
+				a.SetRefreshHint(time.Minute)
+				a.SetSequenceNumber(1)
+				b.SetX509Authorities(nil)
+				b.RemoveJWTAuthority("key-1")
+				b.RemoveWITAuthority("key-1")
+				b.ClearRefreshHint()
+				b.ClearSequenceNumber()
+			}
+		})
+	}
+	wg.Wait()
+}
+
 func TestMLDSAAuthorities(t *testing.T) {
 	var x509Authorities []*x509.Certificate
 	jwtAuthorities := map[string]crypto.PublicKey{}

@@ -176,8 +176,11 @@ func (b *Bundle) Equal(other *Bundle) bool {
 		return b == other
 	}
 
+	// The bundles are locked one at a time, by the accessor, so that
+	// comparing a bundle against itself or two bundles against each other in
+	// both directions cannot deadlock.
 	return b.trustDomain == other.trustDomain &&
-		x509util.CertsEqual(b.x509Authorities, other.x509Authorities)
+		x509util.CertsEqual(b.X509Authorities(), other.X509Authorities())
 }
 
 // Clone clones the bundle.

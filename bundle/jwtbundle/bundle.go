@@ -193,8 +193,11 @@ func (b *Bundle) Equal(other *Bundle) bool {
 		return b == other
 	}
 
+	// The bundles are locked one at a time, by the accessor, so that
+	// comparing a bundle against itself or two bundles against each other in
+	// both directions cannot deadlock.
 	return b.trustDomain == other.trustDomain &&
-		jwtutil.JWTAuthoritiesEqual(b.jwtAuthorities, other.jwtAuthorities)
+		jwtutil.JWTAuthoritiesEqual(b.JWTAuthorities(), other.JWTAuthorities())
 }
 
 // GetJWTBundleForTrustDomain returns the JWT bundle for the given trust
