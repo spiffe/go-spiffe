@@ -579,6 +579,11 @@ func (b *Bundle) Equal(other *Bundle) bool {
 		return b == other
 	}
 
+	// Compare snapshots, each taken under its own bundle's lock. The bundles
+	// are locked one at a time so that comparing a bundle against itself or
+	// two bundles against each other in both directions cannot deadlock.
+	b, other = b.Clone(), other.Clone()
+
 	return b.trustDomain == other.trustDomain &&
 		refreshHintEqual(b.refreshHint, other.refreshHint) &&
 		sequenceNumberEqual(b.sequenceNumber, other.sequenceNumber) &&
