@@ -423,7 +423,7 @@ func TestEqualConcurrentWithWriters(t *testing.T) {
 			for range 1000 {
 				_ = a.Equal(b)
 				_ = b.Equal(a)
-				if !a.Equal(a) {
+				if !a.Equal(a) { //nolint:gocritic // comparing a bundle with itself is the point
 					t.Error("bundle is not equal to itself")
 				}
 			}
@@ -431,6 +431,7 @@ func TestEqualConcurrentWithWriters(t *testing.T) {
 		wg.Go(func() {
 			for range 1000 {
 				a.SetJWTAuthorities(ca.JWTAuthorities())
+				a.SetJWTAuthorities(nil)
 				b.RemoveJWTAuthority("key-1")
 			}
 		})
