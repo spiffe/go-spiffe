@@ -273,6 +273,7 @@ func TestX509SourceFailsIfPickerReturnsNil(t *testing.T) {
 		}),
 	)
 	require.ErrorContains(t, err, "picker returned nil")
+	require.NotErrorIs(t, err, context.DeadlineExceeded)
 	require.Nil(t, source)
 }
 
