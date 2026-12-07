@@ -369,6 +369,19 @@ func TestFetchJWTSVIDWithHint(t *testing.T) {
 		require.Nil(t, svid)
 	})
 
+	t.Run("only parses the JWT-SVID with the hint", func(t *testing.T) {
+		resp := makeJWTSVIDResponse(internalSVID, externalSVID)
+		resp.Svids[0].Svid = "not a token"
+		wl.SetJWTSVIDResponse(resp)
+
+		svid, err := c.FetchJWTSVID(context.Background(), jwtsvid.Params{
+			Audience: audienceID.String(),
+			Hint:     "external",
+		})
+		require.NoError(t, err)
+		assertJWTSVID(t, svid, externalID, externalSVID.Marshal(), "external", audienceID.String())
+	})
+
 	t.Run("checks the hint of the JWT-SVID for the subject", func(t *testing.T) {
 		// With a subject, the Workload API only returns the JWT-SVID for it.
 		wl.SetJWTSVIDResponse(makeJWTSVIDResponse(internalSVID))
