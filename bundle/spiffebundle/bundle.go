@@ -575,16 +575,24 @@ func (b *Bundle) GetWITBundleForTrustDomain(trustDomain spiffeid.TrustDomain) (*
 
 // Equal compares the bundle for equality against the given bundle.
 func (b *Bundle) Equal(other *Bundle) bool {
+	if b == other {
+		return true
+	}
 	if b == nil || other == nil {
-		return b == other
+		return false
 	}
 
-	return b.trustDomain == other.trustDomain &&
-		refreshHintEqual(b.refreshHint, other.refreshHint) &&
-		sequenceNumberEqual(b.sequenceNumber, other.sequenceNumber) &&
-		jwtutil.JWTAuthoritiesEqual(b.jwtAuthorities, other.jwtAuthorities) &&
-		jwtutil.JWTAuthoritiesEqual(b.witAuthorities, other.witAuthorities) &&
-		x509util.CertsEqual(b.x509Authorities, other.x509Authorities)
+	// Compare snapshots, each taken under its own bundle's lock. The bundles
+	// are locked one at a time so that comparing a bundle against itself or
+	// two bundles against each other in both directions cannot deadlock.
+	bSnapshot, otherSnapshot := b.Clone(), other.Clone()
+
+	return bSnapshot.trustDomain == otherSnapshot.trustDomain &&
+		refreshHintEqual(bSnapshot.refreshHint, otherSnapshot.refreshHint) &&
+		sequenceNumberEqual(bSnapshot.sequenceNumber, otherSnapshot.sequenceNumber) &&
+		jwtutil.JWTAuthoritiesEqual(bSnapshot.jwtAuthorities, otherSnapshot.jwtAuthorities) &&
+		jwtutil.JWTAuthoritiesEqual(bSnapshot.witAuthorities, otherSnapshot.witAuthorities) &&
+		x509util.CertsEqual(bSnapshot.x509Authorities, otherSnapshot.x509Authorities)
 }
 
 func refreshHintEqual(a, b *time.Duration) bool {

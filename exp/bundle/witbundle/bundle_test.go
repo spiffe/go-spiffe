@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"sync"
 	"testing"
 
 	"github.com/go-jose/go-jose/v4"
@@ -457,4 +458,33 @@ func TestMLDSAAuthorities(t *testing.T) {
 	swapped["key-0"] = test.NewMLDSAKey(t, test.MLDSAParameters[0]).Public()
 	other.SetWITAuthorities(swapped)
 	require.False(t, bundle.Equal(other))
+}
+
+func TestEqualConcurrentWithWriters(t *testing.T) {
+	// Equal must be safe to call while either bundle is being modified, and
+	// a bundle must always be equal to itself.
+	authorities := map[string]crypto.PublicKey{"key-1": test.NewEC256Key(t).Public()}
+	a := witbundle.New(td)
+	b := witbundle.New(td)
+
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for range 1000 {
+				_ = a.Equal(b)
+				_ = b.Equal(a)
+				if !a.Equal(a) { //nolint:gocritic // comparing a bundle with itself is the point
+					t.Error("bundle is not equal to itself")
+				}
+			}
+		})
+		wg.Go(func() {
+			for range 1000 {
+				a.SetWITAuthorities(authorities)
+				a.SetWITAuthorities(nil)
+				b.RemoveWITAuthority("key-1")
+			}
+		})
+	}
+	wg.Wait()
 }
