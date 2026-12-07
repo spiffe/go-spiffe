@@ -57,6 +57,9 @@ func TestJWTSourceFailsCallsIfClosed(t *testing.T) {
 
 	_, err = source.GetJWTBundleForTrustDomain(td)
 	require.EqualError(t, err, "jwtsource: source is closed")
+
+	err = source.WaitUntilUpdated(ctx)
+	require.EqualError(t, err, "jwtsource: source is closed")
 }
 
 func TestJWTSourceGetJWTBundleForTrustDomainRace(t *testing.T) {
