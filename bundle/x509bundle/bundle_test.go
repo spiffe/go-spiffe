@@ -330,7 +330,8 @@ func loadRawCertificates(t *testing.T, path string) []byte {
 }
 
 func TestEqualConcurrentWithWriters(t *testing.T) {
-	// Equal must be safe to call while either bundle is being modified.
+	// Equal must be safe to call while either bundle is being modified, and
+	// a bundle must always be equal to itself.
 	ca := test.NewCA(t, td)
 	a := x509bundle.New(td)
 	b := x509bundle.New(td)
@@ -341,6 +342,9 @@ func TestEqualConcurrentWithWriters(t *testing.T) {
 			for range 1000 {
 				_ = a.Equal(b)
 				_ = b.Equal(a)
+				if !a.Equal(a) {
+					t.Error("bundle is not equal to itself")
+				}
 			}
 		})
 		wg.Go(func() {

@@ -189,8 +189,11 @@ func (b *Bundle) Clone() *Bundle {
 
 // Equal compares the bundle for equality against the given bundle.
 func (b *Bundle) Equal(other *Bundle) bool {
+	if b == other {
+		return true
+	}
 	if b == nil || other == nil {
-		return b == other
+		return false
 	}
 
 	// The bundles are locked one at a time, by the accessor, so that
