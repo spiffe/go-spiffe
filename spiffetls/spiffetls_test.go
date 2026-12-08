@@ -524,3 +524,48 @@ func setupTestEnv(t *testing.T) (*testEnv, func()) {
 
 	return testEnv, cleanup
 }
+
+func TestDialHonorsContext(t *testing.T) {
+	ca := test.NewCA(t, td)
+
+	// The server accepts TCP connections but never completes the TLS
+	// handshake, so the dial can only end through the context.
+	listener, err := net.Listen(defaultListenProtocol, defaultListenLAddr)
+	require.NoError(t, err)
+	defer listener.Close()
+
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer close(done)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		<-done
+		conn.Close()
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+
+	errCh := make(chan error, 1)
+	go func() {
+		conn, err := spiffetls.DialWithMode(ctx, defaultListenProtocol, listener.Addr().String(),
+			spiffetls.TLSClientWithRawConfig(tlsconfig.AuthorizeID(serverID), ca.X509Bundle()))
+		if conn != nil {
+			conn.Close()
+		}
+		errCh <- err
+	}()
+
+	select {
+	case err := <-errCh:
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	case <-time.After(10 * time.Second):
+		t.Fatal("DialWithMode did not return after the context expired")
+	}
+}
