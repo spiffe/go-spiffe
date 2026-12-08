@@ -8,6 +8,7 @@ import (
 
 	"github.com/spiffe/go-spiffe/v2/internal/test"
 	"github.com/spiffe/go-spiffe/v2/internal/test/fakeworkloadapi"
+	"github.com/spiffe/go-spiffe/v2/proto/spiffe/workload"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"github.com/spiffe/go-spiffe/v2/svid/jwtsvid"
 	"github.com/spiffe/go-spiffe/v2/workloadapi"
@@ -158,4 +159,39 @@ func TestJWTSourceGetsUpdates(t *testing.T) {
 	// the bundle domain2.test is now available.
 	requireNoJWTBundle(t, source, domain1TD, `jwtbundle: no JWT bundle for trust domain "domain1.test"`)
 	requireJWTBundle(t, source, domain2TD, domain2Bundle)
+}
+
+func TestJWTSourceFetchJWTSVIDFailsWhenPickerReturnsNil(t *testing.T) {
+	// Time out the test after a minute if something goes wrong.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	api := fakeworkloadapi.New(t)
+	defer api.Stop()
+
+	td := spiffeid.RequireTrustDomainFromString("domain.test")
+	ca := test.NewCA(t, td)
+	api.SetJWTBundles(ca.JWTBundle())
+
+	audience := "spiffe://domain.test/audience"
+	svid := ca.CreateJWTSVID(spiffeid.RequireFromPath(td, "/workload"), []string{audience})
+	api.SetJWTSVIDResponse(&workload.JWTSVIDResponse{
+		Svids: []*workload.JWTSVID{
+			{SpiffeId: svid.ID.String(), Svid: svid.Marshal()},
+		},
+	})
+
+	// Create the source with a picker that does not pick any JWT-SVID.
+	source, err := workloadapi.NewJWTSource(ctx, withAddr(api),
+		workloadapi.WithDefaultJWTSVIDPicker(func([]*jwtsvid.SVID) *jwtsvid.SVID {
+			return nil
+		}))
+	require.NoError(t, err)
+	defer func() {
+		assert.NoError(t, source.Close())
+	}()
+
+	got, err := source.FetchJWTSVID(ctx, jwtsvid.Params{Audience: audience})
+	require.EqualError(t, err, "jwtsource: JWT-SVID picker returned nil")
+	require.Nil(t, got)
 }

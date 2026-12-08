@@ -76,6 +76,9 @@ func (s *JWTSource) FetchJWTSVID(ctx context.Context, params jwtsvid.Params) (*j
 			return svid, err
 		}
 		svid = s.picker(svids)
+		if svid == nil {
+			return nil, wrapJwtsourceErr(errors.New("JWT-SVID picker returned nil"))
+		}
 	}
 
 	return svid, err
