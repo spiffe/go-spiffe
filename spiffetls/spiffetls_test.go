@@ -532,12 +532,16 @@ func TestDialHonorsContext(t *testing.T) {
 	// handshake, so the dial can only end through the context.
 	listener, err := net.Listen(defaultListenProtocol, defaultListenLAddr)
 	require.NoError(t, err)
-	defer listener.Close()
 
 	done := make(chan struct{})
 	var wg sync.WaitGroup
-	defer wg.Wait()
-	defer close(done)
+	// Close the listener before waiting, so the accept goroutine also
+	// returns if the dial never reached the server.
+	defer func() {
+		close(done)
+		listener.Close()
+		wg.Wait()
+	}()
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
