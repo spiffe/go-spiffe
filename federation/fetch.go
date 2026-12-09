@@ -67,6 +67,11 @@ func FetchBundle(ctx context.Context, trustDomain spiffeid.TrustDomain, url stri
 		}
 	}
 
+	// The transport is created for this call only, so close its idle
+	// connections when done. Otherwise every call would leave a keep-alive
+	// connection open until it times out.
+	defer opts.transport.CloseIdleConnections()
+
 	var client = &http.Client{
 		Transport: opts.transport,
 	}

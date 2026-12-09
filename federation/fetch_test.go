@@ -3,13 +3,18 @@ package federation_test
 import (
 	"context"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/spiffe/go-spiffe/v2/federation"
 	"github.com/spiffe/go-spiffe/v2/internal/test"
 	"github.com/spiffe/go-spiffe/v2/internal/test/fakebundleendpoint"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 var (
@@ -107,4 +112,44 @@ func TestFetchBundle_ErrorReadingBundleBody(t *testing.T) {
 		federation.WithWebPKIRoots(be.RootCAs()))
 	assert.EqualError(t, err, `federation: spiffebundle: unable to parse JWKS: unexpected end of JSON input`)
 	assert.Nil(t, fetchedBundle)
+}
+
+func TestFetchBundle_ClosesIdleConnections(t *testing.T) {
+	bundleBytes, err := test.NewCA(t, td).Bundle().Marshal()
+	require.NoError(t, err)
+
+	var mtx sync.Mutex
+	openConns := make(map[net.Conn]struct{})
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(bundleBytes)
+	}))
+	server.Config.ConnState = func(conn net.Conn, state http.ConnState) {
+		mtx.Lock()
+		defer mtx.Unlock()
+		switch state {
+		case http.StateNew:
+			openConns[conn] = struct{}{}
+		case http.StateClosed, http.StateHijacked:
+			delete(openConns, conn)
+		}
+	}
+	server.Start()
+	defer server.Close()
+
+	countOpenConns := func() int {
+		mtx.Lock()
+		defer mtx.Unlock()
+		return len(openConns)
+	}
+
+	for range 3 {
+		_, err := federation.FetchBundle(context.Background(), td, server.URL)
+		require.NoError(t, err)
+	}
+
+	// Each call uses its own transport, so no connection should be left
+	// open once the calls return.
+	assert.Eventually(t, func() bool {
+		return countOpenConns() == 0
+	}, 5*time.Second, 10*time.Millisecond, "connections left open after FetchBundle returned")
 }
