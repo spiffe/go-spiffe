@@ -3,6 +3,8 @@ package federation_test
 import (
 	"context"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/spiffe/go-spiffe/v2/federation"
@@ -105,6 +107,17 @@ func TestFetchBundle_ErrorReadingBundleBody(t *testing.T) {
 
 	fetchedBundle, err := federation.FetchBundle(context.Background(), td, be.FetchBundleURL(),
 		federation.WithWebPKIRoots(be.RootCAs()))
-	assert.EqualError(t, err, `federation: spiffebundle: unable to parse JWKS: unexpected end of JSON input`)
+	assert.EqualError(t, err, `federation: unexpected HTTP status: 404 Not Found`)
+	assert.Nil(t, fetchedBundle)
+}
+
+func TestFetchBundle_UnexpectedHTTPStatus(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+
+	fetchedBundle, err := federation.FetchBundle(context.Background(), td, srv.URL)
+	assert.EqualError(t, err, `federation: unexpected HTTP status: 503 Service Unavailable`)
 	assert.Nil(t, fetchedBundle)
 }
