@@ -7,7 +7,7 @@
 - Experimental `exp/brokerapi` package, which provides a client for the SPIFFE Broker API and X.509, JWT and bundle sources for a workload reference (#445, #473)
 - WPT verification in the experimental `exp/witwpt` package through `Verifier`, which validates the WIT-SVID and the WPT bound to it, with optional replay protection (#446)
 - `SubscribeToWITSVID` and `SubscribeToWITBundles` RPCs in the Broker API definitions in `exp/proto/spiffe/broker` (#457)
-- `Hint` field in `jwtsvid.Params`, which selects the JWT-SVID with a matching hint. The selection is done on the client side, and `workloadapi.JWTSource` skips the picker set with `WithDefaultJWTSVIDPicker` when a hint is set (#461)
+- `Hint` field in `jwtsvid.Params`, which selects the JWT-SVID with a matching hint. The hint is matched on the client side by `workloadapi.Client.FetchJWTSVID`, `workloadapi.JWTSource` and `brokerapi.JWTSource`, and the fetch fails when no JWT-SVID has that hint. Both sources skip the picker set with `WithDefaultJWTSVIDPicker` when a hint is set (#461)
 - `mtls` package with the `Source` interface, a source of both X509-SVIDs and X.509 bundles (#471)
 
 ### Changed
