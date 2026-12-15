@@ -1,5 +1,32 @@
 # Changelog
 
+## [2.11.0] - 2026-12-15
+
+### Added
+
+- Experimental `exp/brokerapi` package, which provides a client for the SPIFFE Broker API and X.509, JWT and bundle sources for a workload reference (#445, #473)
+- WPT verification in the experimental `exp/witwpt` package through `Verifier`, which validates the WIT-SVID and the WPT bound to it, with optional replay protection (#446)
+- `SubscribeToWITSVID` and `SubscribeToWITBundles` RPCs in the Broker API definitions in `exp/proto/spiffe/broker` (#457)
+- `Hint` field in `jwtsvid.Params`, which selects the JWT-SVID with a matching hint. The hint is matched on the client side by `workloadapi.Client.FetchJWTSVID`, `workloadapi.JWTSource` and `brokerapi.JWTSource`, and the fetch fails when no JWT-SVID has that hint. Both sources skip the picker set with `WithDefaultJWTSVIDPicker` when a hint is set (#461)
+- `mtls` package with the `Source` interface, a source of both X509-SVIDs and X.509 bundles (#471)
+
+### Changed
+
+- `spiffetls.Dial` and `spiffetls.DialWithMode` now honor the context while connecting and during the TLS handshake. Previously the context was only used to create the X.509 source, so a short-lived context now also bounds the connect and the handshake. Established connections are not affected when the context expires (#467)
+- `federation.FetchBundle` now returns an error for responses with a status other than `200 OK`, without reading the body. Previously those responses surfaced as a bundle parsing error. `federation.WatchBundle` reports the new error through `OnError` (#437)
+- `WaitUntilUpdated` on the `workloadapi` sources now returns an error once the source is closed, and `Close` unblocks the callers already waiting. Previously it blocked until the context was done, or returned nil when an update was pending at the time the source was closed (#464)
+- `FetchJWTSVID` on `workloadapi.JWTSource` now returns an error when the picker set with `WithDefaultJWTSVIDPicker` returns nil. Previously it returned a nil JWT-SVID with a nil error (#466)
+- An empty `spiffebundle.Bundle` now marshals as `{"keys":[]}` instead of `{"keys":null}`, which `spiffebundle.Parse` rejected (#452)
+- Implementations of `jwtsvid.Source` are now expected to honor the new `Hint` field of `jwtsvid.Params`, or fail when they cannot (#461)
+- Other dependency updates.
+
+### Fixed
+
+- Deadlock in the `GetX509BundleForTrustDomain`, `GetJWTBundleForTrustDomain` and `GetWITBundleForTrustDomain` methods of `spiffebundle.Bundle` when the bundle is modified concurrently (#458)
+- Data race in the `Equal` method of the `x509bundle`, `jwtbundle`, `spiffebundle` and `witbundle` bundles when a bundle is modified concurrently (#465)
+- `federation.FetchBundle` no longer leaves an idle connection open after each call (#469)
+
+
 ## [2.10.0] - 2026-11-27
 
 ### Added
