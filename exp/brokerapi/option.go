@@ -1,8 +1,8 @@
 package brokerapi
 
 import (
-	"github.com/spiffe/go-spiffe/v2/bundle/x509bundle"
 	"github.com/spiffe/go-spiffe/v2/logger"
+	"github.com/spiffe/go-spiffe/v2/mtls"
 	"github.com/spiffe/go-spiffe/v2/svid/jwtsvid"
 	"github.com/spiffe/go-spiffe/v2/svid/x509svid"
 	"github.com/spiffe/go-spiffe/v2/workloadapi"
@@ -30,21 +30,12 @@ func WithAddr(addr string) ClientOption {
 	})
 }
 
-// MTLSSource is a source of X509-SVIDs and X.509 bundles used to build the
-// mTLS credentials for a Client.
-//
-// Experimental: subject to change.
-type MTLSSource interface {
-	x509svid.Source
-	x509bundle.Source
-}
-
 // WithMTLSSource provides the source used to build the mTLS credentials for
 // the Client. If unset, a new Workload API X.509 source is created with
 // workloadapi.NewX509Source. The source is not closed by the Client.
 //
 // Experimental: subject to change.
-func WithMTLSSource(source MTLSSource) ClientOption {
+func WithMTLSSource(source mtls.Source) ClientOption {
 	return clientOption(func(c *clientConfig) {
 		c.mtlsSource = source
 	})
@@ -126,7 +117,7 @@ func WithDefaultJWTSVIDPicker(picker func([]*jwtsvid.SVID) *jwtsvid.SVID) JWTSou
 
 type clientConfig struct {
 	address                  string
-	mtlsSource               MTLSSource
+	mtlsSource               mtls.Source
 	workloadAPISourceOptions []workloadapi.X509SourceOption
 	dialOptions              []grpc.DialOption
 	log                      logger.Logger

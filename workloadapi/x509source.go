@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/spiffe/go-spiffe/v2/bundle/x509bundle"
+	"github.com/spiffe/go-spiffe/v2/mtls"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"github.com/spiffe/go-spiffe/v2/svid/x509svid"
 )
@@ -24,6 +25,8 @@ type X509Source struct {
 	closeMtx sync.RWMutex
 	closed   bool
 }
+
+var _ mtls.Source = (*X509Source)(nil)
 
 // NewX509Source creates a new X509Source. It blocks until the initial update
 // has been received from the Workload API. The source should be closed when

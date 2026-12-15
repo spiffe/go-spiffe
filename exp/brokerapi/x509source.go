@@ -8,6 +8,7 @@ import (
 
 	"github.com/spiffe/go-spiffe/v2/bundle/x509bundle"
 	brokerpb "github.com/spiffe/go-spiffe/v2/exp/proto/spiffe/broker"
+	"github.com/spiffe/go-spiffe/v2/mtls"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"github.com/spiffe/go-spiffe/v2/svid/x509svid"
 	"google.golang.org/protobuf/proto"
@@ -32,6 +33,8 @@ type X509Source struct {
 	x509ContextSet     chan struct{}
 	x509ContextSetOnce sync.Once
 }
+
+var _ mtls.Source = (*X509Source)(nil)
 
 // NewX509Source creates a new X509Source for the given workload reference. It
 // blocks until the initial update has been received from the Broker API. The
