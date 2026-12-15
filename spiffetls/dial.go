@@ -22,7 +22,9 @@ func Dial(ctx context.Context, network, addr string, authorizer tlsconfig.Author
 	return DialWithMode(ctx, network, addr, MTLSClient(authorizer), options...)
 }
 
-// DialWithMode creates a TLS connection using the specified mode.
+// DialWithMode creates a TLS connection using the specified mode. The context
+// bounds connecting and the TLS handshake. Once the connection is established,
+// expiration of the context does not affect it.
 func DialWithMode(ctx context.Context, network, addr string, mode DialMode, options ...DialOption) (_ net.Conn, err error) {
 	m := mode.get()
 
@@ -67,18 +69,17 @@ func DialWithMode(ctx context.Context, network, addr string, mode DialMode, opti
 		return nil, wrapSpiffetlsErr(fmt.Errorf("unknown client mode: %v", m.mode))
 	}
 
-	var conn *tls.Conn
-	if opt.dialer != nil {
-		conn, err = tls.DialWithDialer(opt.dialer, network, addr, tlsConfig)
-	} else {
-		conn, err = tls.Dial(network, addr, tlsConfig)
+	dialer := &tls.Dialer{
+		NetDialer: opt.dialer,
+		Config:    tlsConfig,
 	}
+	conn, err := dialer.DialContext(ctx, network, addr)
 	if err != nil {
 		return nil, wrapSpiffetlsErr(fmt.Errorf("unable to dial: %w", err))
 	}
 
 	return &clientConn{
-		Conn:         conn,
+		Conn:         conn.(*tls.Conn),
 		sourceCloser: sourceCloser,
 	}, nil
 }
