@@ -116,6 +116,8 @@ type JWTSourceOption interface {
 // WithDefaultJWTSVIDPicker provides a function that is used to determine the
 // default JWT-SVID when more than one is provided by the Broker API. By
 // default, the first JWT-SVID in the list returned by the Broker API is used.
+// The picker is not used when the jwtsvid.Params passed to FetchJWTSVID set a
+// Hint.
 //
 // Experimental: subject to change.
 func WithDefaultJWTSVIDPicker(picker func([]*jwtsvid.SVID) *jwtsvid.SVID) JWTSourceOption {

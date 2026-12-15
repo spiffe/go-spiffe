@@ -109,7 +109,9 @@ func (s *JWTSource) Close() error {
 }
 
 // FetchJWTSVID fetches a JWT-SVID from the source with the given parameters.
-// It implements the jwtsvid.Source interface.
+// It implements the jwtsvid.Source interface. When params.Hint is set, the
+// first JWT-SVID with that hint is returned, and the picker configured with
+// WithDefaultJWTSVIDPicker is not used.
 //
 // Experimental: subject to change.
 func (s *JWTSource) FetchJWTSVID(ctx context.Context, params jwtsvid.Params) (*jwtsvid.SVID, error) {
@@ -120,6 +122,15 @@ func (s *JWTSource) FetchJWTSVID(ctx context.Context, params jwtsvid.Params) (*j
 	svids, err := s.fetchJWTSVIDs(ctx, params)
 	if err != nil {
 		return nil, err
+	}
+
+	if params.Hint != "" {
+		for _, svid := range svids {
+			if svid.Hint == params.Hint {
+				return svid, nil
+			}
+		}
+		return nil, wrapJWTSourceErr(fmt.Errorf("no JWT-SVID found with hint %q", params.Hint))
 	}
 
 	if s.picker == nil {

@@ -145,6 +145,46 @@ func TestJWTSourcePicker(t *testing.T) {
 	require.Equal(t, svid2.Marshal(), svid.Marshal())
 }
 
+func TestJWTSourceHint(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	api := fakebrokerapi.New(t)
+	defer api.Stop()
+	client := newTestClient(t, api)
+
+	td := spiffeid.RequireTrustDomainFromString("domain.test")
+	ca := test.NewCA(t, td)
+	audience := []string{"audience"}
+	internal := ca.CreateJWTSVID(spiffeid.RequireFromPath(td, "/internal"), audience)
+	internal.Hint = "internal"
+	external := ca.CreateJWTSVID(spiffeid.RequireFromPath(td, "/external"), audience)
+	external.Hint = "external"
+
+	api.SetJWTBundlesResponse(makeJWTBundlesResponse(t, ca.JWTBundle()))
+	api.SetJWTSVIDResponse(makeJWTSVIDResponse(internal, external))
+
+	// The picker would pick the internal one, the hint has to win over it.
+	source, err := brokerapi.NewJWTSource(ctx, client, workloadReference(),
+		brokerapi.WithDefaultJWTSVIDPicker(func(svids []*jwtsvid.SVID) *jwtsvid.SVID {
+			return svids[0]
+		}),
+	)
+	require.NoError(t, err)
+	defer func() {
+		require.NoError(t, source.Close())
+	}()
+
+	svid, err := source.FetchJWTSVID(ctx, jwtsvid.Params{Audience: audience[0], Hint: "external"})
+	require.NoError(t, err)
+	require.Equal(t, external.Marshal(), svid.Marshal())
+	require.Equal(t, "external", svid.Hint)
+
+	svid, err = source.FetchJWTSVID(ctx, jwtsvid.Params{Audience: audience[0], Hint: "other"})
+	require.EqualError(t, err, `jwtsource: no JWT-SVID found with hint "other"`)
+	require.Nil(t, svid)
+}
+
 func TestJWTSourceFailsCallsIfClosed(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
