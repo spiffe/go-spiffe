@@ -24,6 +24,7 @@ type sourceBase struct {
 	closed   bool
 
 	updatedCh chan struct{}
+	closedCh  chan struct{}
 	doneCh    chan struct{}
 	doneOnce  sync.Once
 
@@ -37,6 +38,7 @@ func newSourceBase() sourceBase {
 		ctx:       ctx,
 		cancel:    cancel,
 		updatedCh: make(chan struct{}, 1),
+		closedCh:  make(chan struct{}),
 		doneCh:    make(chan struct{}),
 		watchErrs: make(map[string]error),
 	}
@@ -57,9 +59,19 @@ func (b *sourceBase) triggerUpdated() {
 }
 
 func (b *sourceBase) waitUntilUpdated(ctx context.Context) error {
+	// Check for Close first, so that an update still pending when the
+	// source was closed is not reported as a successful update.
+	select {
+	case <-b.closedCh:
+		return errSourceClosed
+	default:
+	}
+
 	select {
 	case <-b.updatedCh:
 		return nil
+	case <-b.closedCh:
+		return errSourceClosed
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -121,6 +133,9 @@ func (b *sourceBase) close() error {
 	b.closeMtx.Lock()
 	defer b.closeMtx.Unlock()
 	if !b.closed {
+		// Wake up any goroutine blocked in waitUntilUpdated before waiting
+		// for the background goroutines to exit.
+		close(b.closedCh)
 		b.cancel()
 		b.wg.Wait()
 		b.closed = true

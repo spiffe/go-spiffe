@@ -299,6 +299,41 @@ func TestX509SourceFailsCallsIfClosed(t *testing.T) {
 
 	_, err = source.GetX509BundleForTrustDomain(td)
 	require.EqualError(t, err, "x509source: source is closed")
+
+	err = source.WaitUntilUpdated(ctx)
+	require.EqualError(t, err, "x509source: source is closed")
+}
+
+func TestX509SourceCloseUnblocksWaitUntilUpdated(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	api := fakebrokerapi.New(t)
+	defer api.Stop()
+	client := newTestClient(t, api)
+
+	td := spiffeid.RequireTrustDomainFromString("domain.test")
+	ca := test.NewCA(t, td)
+	svid := ca.CreateX509SVID(spiffeid.RequireFromPath(td, "/workload"))
+	api.SetX509SVIDResponse(makeX509SVIDResponse(t, ca.X509Bundle(), []*x509svid.SVID{svid}))
+
+	source, err := brokerapi.NewX509Source(ctx, client, workloadReference())
+	require.NoError(t, err)
+
+	// Wait with a context that is never done, so only Close can unblock it.
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- source.WaitUntilUpdated(context.Background())
+	}()
+
+	require.NoError(t, source.Close())
+
+	select {
+	case err := <-errCh:
+		require.EqualError(t, err, "x509source: source is closed")
+	case <-ctx.Done():
+		t.Fatal("WaitUntilUpdated was not unblocked by Close")
+	}
 }
 
 func TestX509SourceClientMethod(t *testing.T) {
