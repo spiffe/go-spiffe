@@ -61,6 +61,9 @@ func TestX509SourceFailsCallsIfClosed(t *testing.T) {
 
 	_, err = source.GetX509BundleForTrustDomain(td)
 	require.EqualError(t, err, "x509source: source is closed")
+
+	err = source.WaitUntilUpdated(ctx)
+	require.EqualError(t, err, "x509source: source is closed")
 }
 
 func TestX509SourceGetX509BundleForTrustDomainRace(t *testing.T) {
@@ -226,4 +229,78 @@ func TestX509SourceX509SVIDPicker(t *testing.T) {
 
 	// Assert that the right SVID was picked.
 	requireX509SVID(t, source, svid2)
+}
+
+func TestX509SourceCloseUnblocksWaitUntilUpdated(t *testing.T) {
+	// Time out the test after a minute if something goes wrong.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	api := fakeworkloadapi.New(t)
+	defer api.Stop()
+
+	td := spiffeid.RequireTrustDomainFromString("domain.test")
+	ca := test.NewCA(t, td)
+
+	api.SetX509SVIDResponse(&fakeworkloadapi.X509SVIDResponse{
+		SVIDs:  []*x509svid.SVID{ca.CreateX509SVID(spiffeid.RequireFromPath(td, "/workload"))},
+		Bundle: ca.X509Bundle(),
+	})
+
+	source, err := workloadapi.NewX509Source(ctx, withAddr(api))
+	require.NoError(t, err)
+
+	// Wait with a context that is never done, so only Close can unblock it.
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- source.WaitUntilUpdated(context.Background())
+	}()
+
+	require.NoError(t, source.Close())
+
+	select {
+	case err := <-errCh:
+		require.EqualError(t, err, "x509source: source is closed")
+	case <-ctx.Done():
+		t.Fatal("WaitUntilUpdated was not unblocked by Close")
+	}
+}
+
+func TestX509SourceWaitUntilUpdatedIgnoresUpdatePendingAtClose(t *testing.T) {
+	// Time out the test after a minute if something goes wrong.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	api := fakeworkloadapi.New(t)
+	defer api.Stop()
+
+	td := spiffeid.RequireTrustDomainFromString("domain.test")
+	ca := test.NewCA(t, td)
+
+	api.SetX509SVIDResponse(&fakeworkloadapi.X509SVIDResponse{
+		SVIDs:  []*x509svid.SVID{ca.CreateX509SVID(spiffeid.RequireFromPath(td, "/initial"))},
+		Bundle: ca.X509Bundle(),
+	})
+
+	source, err := workloadapi.NewX509Source(ctx, withAddr(api))
+	require.NoError(t, err)
+
+	// Push an update and wait until the source has applied it, without
+	// consuming the update notification.
+	svid2 := ca.CreateX509SVID(spiffeid.RequireFromPath(td, "/update"))
+	api.SetX509SVIDResponse(&fakeworkloadapi.X509SVIDResponse{
+		SVIDs:  []*x509svid.SVID{svid2},
+		Bundle: ca.X509Bundle(),
+	})
+	require.Eventually(t, func() bool {
+		svid, err := source.GetX509SVID()
+		return err == nil && svid.ID == svid2.ID
+	}, 10*time.Second, 10*time.Millisecond)
+
+	// Close waits for the watch goroutine, so the notification for the
+	// update is pending by the time Close returns.
+	require.NoError(t, source.Close())
+
+	err = source.WaitUntilUpdated(ctx)
+	require.EqualError(t, err, "x509source: source is closed")
 }

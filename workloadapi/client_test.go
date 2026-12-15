@@ -1,8 +1,10 @@
 package workloadapi
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -332,6 +334,76 @@ func TestFetchJWTSVID(t *testing.T) {
 	assertJWTSVID(t, jwtSvid, subjectID, svid.Marshal(), svid.Hint, audienceID.String(), extraAudienceID.String())
 }
 
+func TestFetchJWTSVIDWithHint(t *testing.T) {
+	ca := test.NewCA(t, td)
+	wl := fakeworkloadapi.New(t)
+	defer wl.Stop()
+	c, _ := New(context.Background(), WithAddr(wl.Addr()))
+	defer c.Close()
+
+	internalID := spiffeid.RequireFromPath(td, "/internal")
+	externalID := spiffeid.RequireFromPath(td, "/external")
+	audienceID := spiffeid.RequireFromPath(td, "/audience")
+	internalSVID := ca.CreateJWTSVID(internalID, []string{audienceID.String()}, test.WithHint("internal"))
+	externalSVID := ca.CreateJWTSVID(externalID, []string{audienceID.String()}, test.WithHint("external"))
+
+	t.Run("picks the JWT-SVID with the hint", func(t *testing.T) {
+		wl.SetJWTSVIDResponse(makeJWTSVIDResponse(internalSVID, externalSVID))
+
+		svid, err := c.FetchJWTSVID(context.Background(), jwtsvid.Params{
+			Audience: audienceID.String(),
+			Hint:     "external",
+		})
+		require.NoError(t, err)
+		assertJWTSVID(t, svid, externalID, externalSVID.Marshal(), "external", audienceID.String())
+	})
+
+	t.Run("fails when no JWT-SVID has the hint", func(t *testing.T) {
+		wl.SetJWTSVIDResponse(makeJWTSVIDResponse(internalSVID, externalSVID))
+
+		svid, err := c.FetchJWTSVID(context.Background(), jwtsvid.Params{
+			Audience: audienceID.String(),
+			Hint:     "other",
+		})
+		require.EqualError(t, err, `no JWT-SVID found with hint "other"`)
+		require.Nil(t, svid)
+	})
+
+	t.Run("only parses the JWT-SVID with the hint", func(t *testing.T) {
+		resp := makeJWTSVIDResponse(internalSVID, externalSVID)
+		resp.Svids[0].Svid = "not a token"
+		wl.SetJWTSVIDResponse(resp)
+
+		svid, err := c.FetchJWTSVID(context.Background(), jwtsvid.Params{
+			Audience: audienceID.String(),
+			Hint:     "external",
+		})
+		require.NoError(t, err)
+		assertJWTSVID(t, svid, externalID, externalSVID.Marshal(), "external", audienceID.String())
+	})
+
+	t.Run("checks the hint of the JWT-SVID for the subject", func(t *testing.T) {
+		// With a subject, the Workload API only returns the JWT-SVID for it.
+		wl.SetJWTSVIDResponse(makeJWTSVIDResponse(internalSVID))
+
+		svid, err := c.FetchJWTSVID(context.Background(), jwtsvid.Params{
+			Audience: audienceID.String(),
+			Subject:  internalID,
+			Hint:     "internal",
+		})
+		require.NoError(t, err)
+		assertJWTSVID(t, svid, internalID, internalSVID.Marshal(), "internal", audienceID.String())
+
+		svid, err = c.FetchJWTSVID(context.Background(), jwtsvid.Params{
+			Audience: audienceID.String(),
+			Subject:  internalID,
+			Hint:     "external",
+		})
+		require.EqualError(t, err, `no JWT-SVID found with hint "external"`)
+		require.Nil(t, svid)
+	})
+}
+
 func TestFetchJWTSVIDs(t *testing.T) {
 	ca := test.NewCA(t, td)
 	wl := fakeworkloadapi.New(t)
@@ -383,6 +455,35 @@ func TestFetchJWTBundles(t *testing.T) {
 
 	require.NoError(t, err)
 	assertJWTBundle(t, bundleSet, td, ca.JWTBundle())
+}
+
+func TestWithSlogger(t *testing.T) {
+	wl := fakeworkloadapi.New(t)
+	defer wl.Stop()
+
+	buf := new(bytes.Buffer)
+	log := slog.New(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	c, err := New(context.Background(), WithAddr(wl.Addr()), WithBackoffStrategy(&testBackoffStrategy{}), WithSlogger(log))
+	require.NoError(t, err)
+	defer c.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	tw := newTestWatcher(t)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		_ = c.WatchX509Context(ctx, tw)
+		wg.Done()
+	}()
+
+	// The fake Workload API starts with PermissionDenied, which the client logs.
+	tw.WaitForUpdates(1)
+	cancel()
+	wg.Wait()
+
+	require.Contains(t, buf.String(), `level=DEBUG msg="Watching X.509 contexts"`)
+	require.Contains(t, buf.String(), `level=ERROR msg="Failed to watch the Workload API`)
 }
 
 func TestWatchJWTBundles(t *testing.T) {

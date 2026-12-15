@@ -3,9 +3,13 @@ package jwtbundle_test
 import (
 	"crypto"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"os"
+	"sync"
 	"testing"
 
+	"github.com/go-jose/go-jose/v4"
 	"github.com/spiffe/go-spiffe/v2/bundle/jwtbundle"
 	"github.com/spiffe/go-spiffe/v2/internal/test"
 	"github.com/spiffe/go-spiffe/v2/internal/test/errstrings"
@@ -35,6 +39,10 @@ var (
 		},
 		"missing kid": {
 			filePath: "testdata/jwks_missing_kid.json",
+		},
+		"unknown key type": {
+			filePath:  "testdata/jwks_unknown_kty.json",
+			keysCount: 1,
 		},
 	}
 )
@@ -66,6 +74,9 @@ func TestLoad(t *testing.T) {
 		},
 		{
 			tf: testFiles["valid 2"],
+		},
+		{
+			tf: testFiles["unknown key type"],
 		},
 		{
 			tf:  testFiles["non existent file"],
@@ -101,6 +112,9 @@ func TestRead(t *testing.T) {
 		},
 		{
 			tf: testFiles["valid 2"],
+		},
+		{
+			tf: testFiles["unknown key type"],
 		},
 		{
 			tf:  testFiles["non existent file"],
@@ -140,6 +154,9 @@ func TestParse(t *testing.T) {
 		},
 		{
 			tf: testFiles["valid 2"],
+		},
+		{
+			tf: testFiles["unknown key type"],
 		},
 		{
 			tf:  testFiles["non existent file"],
@@ -245,6 +262,32 @@ func TestMarshal(t *testing.T) {
 	assert.Equal(t, bundleParsed, bundle)
 }
 
+func TestMarshalIsDeterministic(t *testing.T) {
+	bundle := jwtbundle.New(td)
+	var wantKeyIDs []string
+	for i := range 10 {
+		keyID := fmt.Sprintf("key-%d", i)
+		require.NoError(t, bundle.AddJWTAuthority(keyID, test.NewEC256Key(t).Public()))
+		wantKeyIDs = append(wantKeyIDs, keyID)
+	}
+
+	first, err := bundle.Marshal()
+	require.NoError(t, err)
+	for range 10 {
+		next, err := bundle.Marshal()
+		require.NoError(t, err)
+		require.Equal(t, string(first), string(next))
+	}
+
+	var jwks jose.JSONWebKeySet
+	require.NoError(t, json.Unmarshal(first, &jwks))
+	var keyIDs []string
+	for _, key := range jwks.Keys {
+		keyIDs = append(keyIDs, key.KeyID)
+	}
+	assert.Equal(t, wantKeyIDs, keyIDs)
+}
+
 func TestMarshalEmptyBundle(t *testing.T) {
 	data, err := jwtbundle.New(td).Marshal()
 	require.NoError(t, err)
@@ -328,4 +371,70 @@ func TestClone(t *testing.T) {
 
 	cloned := original.Clone()
 	require.True(t, original.Equal(cloned))
+}
+
+func TestMLDSAAuthorities(t *testing.T) {
+	authorities := map[string]crypto.PublicKey{}
+	expectedAlg := map[string]string{}
+	for i, params := range test.MLDSAParameters {
+		kid := fmt.Sprintf("key-%d", i)
+		authorities[kid] = test.NewMLDSAKey(t, params).Public()
+		expectedAlg[kid] = params // JOSE alg names match the FIPS 204 names
+	}
+	bundle := jwtbundle.FromJWTAuthorities(td, authorities)
+
+	data, err := bundle.Marshal()
+	require.NoError(t, err)
+
+	// RFC 9964: ML-DSA keys use the AKP key type and must carry "alg".
+	var jwks struct {
+		Keys []map[string]any `json:"keys"`
+	}
+	require.NoError(t, json.Unmarshal(data, &jwks))
+	require.Len(t, jwks.Keys, len(test.MLDSAParameters))
+	for _, key := range jwks.Keys {
+		require.Equal(t, "AKP", key["kty"])
+		require.Equal(t, expectedAlg[key["kid"].(string)], key["alg"])
+	}
+
+	parsed, err := jwtbundle.Parse(td, data)
+	require.NoError(t, err)
+	require.True(t, bundle.Equal(parsed))
+	require.True(t, bundle.Equal(bundle.Clone()))
+
+	// Swapping one key for a different ML-DSA key makes the bundles unequal.
+	other := bundle.Clone()
+	swapped := maps.Clone(authorities)
+	swapped["key-0"] = test.NewMLDSAKey(t, test.MLDSAParameters[0]).Public()
+	other.SetJWTAuthorities(swapped)
+	require.False(t, bundle.Equal(other))
+}
+
+func TestEqualConcurrentWithWriters(t *testing.T) {
+	// Equal must be safe to call while either bundle is being modified, and
+	// a bundle must always be equal to itself.
+	ca := test.NewCA(t, td)
+	a := jwtbundle.New(td)
+	b := jwtbundle.New(td)
+
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for range 1000 {
+				_ = a.Equal(b)
+				_ = b.Equal(a)
+				if !a.Equal(a) { //nolint:gocritic // comparing a bundle with itself is the point
+					t.Error("bundle is not equal to itself")
+				}
+			}
+		})
+		wg.Go(func() {
+			for range 1000 {
+				a.SetJWTAuthorities(ca.JWTAuthorities())
+				a.SetJWTAuthorities(nil)
+				b.RemoveJWTAuthority("key-1")
+			}
+		})
+	}
+	wg.Wait()
 }

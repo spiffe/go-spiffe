@@ -3,6 +3,7 @@ package x509bundle_test
 import (
 	"crypto/x509"
 	"os"
+	"sync"
 	"testing"
 
 	"github.com/spiffe/go-spiffe/v2/bundle/x509bundle"
@@ -326,4 +327,33 @@ func loadRawCertificates(t *testing.T, path string) []byte {
 		rawBytes = append(rawBytes, cert.Raw...)
 	}
 	return rawBytes
+}
+
+func TestEqualConcurrentWithWriters(t *testing.T) {
+	// Equal must be safe to call while either bundle is being modified, and
+	// a bundle must always be equal to itself.
+	ca := test.NewCA(t, td)
+	a := x509bundle.New(td)
+	b := x509bundle.New(td)
+
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for range 1000 {
+				_ = a.Equal(b)
+				_ = b.Equal(a)
+				if !a.Equal(a) { //nolint:gocritic // comparing a bundle with itself is the point
+					t.Error("bundle is not equal to itself")
+				}
+			}
+		})
+		wg.Go(func() {
+			for range 1000 {
+				a.SetX509Authorities(ca.X509Authorities())
+				a.SetX509Authorities(nil)
+				b.SetX509Authorities(nil)
+			}
+		})
+	}
+	wg.Wait()
 }

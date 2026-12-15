@@ -125,6 +125,25 @@ func (s *WITSource) Close() error {
 	return s.closeBase(closer)
 }
 
+// GetWITSVID returns the default WIT-SVID, which is the first one in the list
+// returned by the Workload API (see the SPIFFE Workload API specification §8).
+// It implements the witsvid.Source interface.
+//
+// Experimental: subject to change.
+func (s *WITSource) GetWITSVID() (*witsvid.SVID, error) {
+	if err := s.checkClosed(); err != nil {
+		return nil, err
+	}
+
+	s.mtx.RLock()
+	defer s.mtx.RUnlock()
+
+	if len(s.svids) == 0 {
+		return nil, errors.New("witsource: no WIT-SVID available")
+	}
+	return s.svids[0], nil
+}
+
 // GetWITSVIDForID returns the WIT-SVID for the given SPIFFE ID.
 // It implements the witsvid.Source interface.
 //
@@ -161,11 +180,16 @@ func (s *WITSource) GetWITBundleForTrustDomain(trustDomain spiffeid.TrustDomain)
 }
 
 // WaitUntilUpdated waits until the source is updated or the context is done,
-// in which case ctx.Err() is returned.
+// in which case ctx.Err() is returned. If the source is closed, or is closed
+// while waiting, an error is returned.
 //
 // Experimental: subject to change.
 func (s *WITSource) WaitUntilUpdated(ctx context.Context) error {
-	return s.waitUntilUpdated(ctx)
+	err := s.waitUntilUpdated(ctx)
+	if errors.Is(err, errSourceClosed) {
+		return fmt.Errorf("witsource: %w", err)
+	}
+	return err
 }
 
 // Updated returns a channel that is sent on whenever the source is updated.

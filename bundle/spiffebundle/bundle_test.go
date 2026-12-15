@@ -3,14 +3,19 @@ package spiffebundle_test
 import (
 	"crypto"
 	"crypto/x509"
+	"encoding/json"
+	"fmt"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/go-jose/go-jose/v4"
 	"github.com/spiffe/go-spiffe/v2/bundle/jwtbundle"
 	"github.com/spiffe/go-spiffe/v2/bundle/spiffebundle"
 	"github.com/spiffe/go-spiffe/v2/bundle/x509bundle"
 	"github.com/spiffe/go-spiffe/v2/exp/bundle/witbundle"
+	"github.com/spiffe/go-spiffe/v2/internal/cryptoutil"
 	"github.com/spiffe/go-spiffe/v2/internal/test"
 	"github.com/spiffe/go-spiffe/v2/internal/test/errstrings"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
@@ -60,6 +65,19 @@ var (
 		{
 			filePath: "testdata/spiffebundle_multiple_x509.json",
 			err:      "spiffebundle: expected a single certificate in x509-svid entry 0; got 2",
+		},
+		{
+			// Keys with an unsupported kty, a missing use or an unknown use
+			// are ignored, leaving the same authorities as valid_1
+			filePath:  "testdata/spiffebundle_ignored_keys.json",
+			keysCount: 1,
+		},
+		{
+			// Only a member named use in lower case is the use of a key.
+			// Members that differ from it in case don't replace it and don't
+			// stand in for it when it is missing.
+			filePath:  "testdata/spiffebundle_use_member_case.json",
+			keysCount: 1,
 		},
 		{
 			filePath:       "testdata/spiffebundle_valid_with_wit.json",
@@ -288,6 +306,29 @@ func TestMarshal(t *testing.T) {
 
 	// Assert that the marshaled bundle is equal to the parsed bundle
 	assert.Equal(t, bundleParsed, bundle)
+}
+
+func TestMarshalEmpty(t *testing.T) {
+	bundle := spiffebundle.New(td)
+
+	data, err := bundle.Marshal()
+	require.NoError(t, err)
+	require.Equal(t, `{"keys":[]}`, string(data))
+
+	parsed, err := spiffebundle.Parse(td, data)
+	require.NoError(t, err)
+	assert.True(t, bundle.Equal(parsed))
+
+	bundle.SetRefreshHint(60 * time.Second)
+	bundle.SetSequenceNumber(1)
+
+	data, err = bundle.Marshal()
+	require.NoError(t, err)
+	require.Equal(t, `{"keys":[],"spiffe_sequence":1,"spiffe_refresh_hint":60}`, string(data))
+
+	parsed, err = spiffebundle.Parse(td, data)
+	require.NoError(t, err)
+	assert.True(t, bundle.Equal(parsed))
 }
 
 func TestX509Bundle(t *testing.T) {
@@ -580,6 +621,37 @@ func TestMarshalWithWIT(t *testing.T) {
 	assert.Equal(t, bundle.WITAuthorities(), bundleParsed.WITAuthorities())
 }
 
+func TestMarshalIsDeterministic(t *testing.T) {
+	bundle := spiffebundle.New(td)
+	var wantKeys []string
+	for i := range 10 {
+		keyID := fmt.Sprintf("jwt-key-%d", i)
+		require.NoError(t, bundle.AddJWTAuthority(keyID, test.NewEC256Key(t).Public()))
+		wantKeys = append(wantKeys, "jwt-svid/"+keyID)
+	}
+	for i := range 10 {
+		keyID := fmt.Sprintf("wit-key-%d", i)
+		require.NoError(t, bundle.AddWITAuthority(keyID, test.NewEC256Key(t).Public()))
+		wantKeys = append(wantKeys, "wit-svid/"+keyID)
+	}
+
+	first, err := bundle.Marshal()
+	require.NoError(t, err)
+	for range 10 {
+		next, err := bundle.Marshal()
+		require.NoError(t, err)
+		require.Equal(t, string(first), string(next))
+	}
+
+	var jwks jose.JSONWebKeySet
+	require.NoError(t, json.Unmarshal(first, &jwks))
+	var keys []string
+	for _, key := range jwks.Keys {
+		keys = append(keys, key.Use+"/"+key.KeyID)
+	}
+	assert.Equal(t, wantKeys, keys)
+}
+
 func TestEmptyWithWIT(t *testing.T) {
 	b := spiffebundle.New(td)
 	require.True(t, b.Empty())
@@ -636,4 +708,122 @@ func TestGetWITBundleForTrustDomain(t *testing.T) {
 	wb2, err = sb.GetWITBundleForTrustDomain(td2)
 	require.Nil(t, wb2)
 	require.EqualError(t, err, `spiffebundle: no WIT bundle for trust domain "domain2.test"`)
+}
+
+func TestGetBundleForTrustDomainConcurrentWithWriters(t *testing.T) {
+	// The Get*BundleForTrustDomain methods must not deadlock when they run
+	// concurrently with methods that modify the bundle.
+	sb := spiffebundle.New(td)
+
+	const iterations = 1000
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Go(func() {
+				for range iterations {
+					_, _ = sb.GetX509BundleForTrustDomain(td)
+					_, _ = sb.GetJWTBundleForTrustDomain(td)
+					_, _ = sb.GetWITBundleForTrustDomain(td)
+				}
+			})
+			wg.Go(func() {
+				for range iterations {
+					sb.SetX509Authorities([]*x509.Certificate{x509Cert1})
+					sb.SetJWTAuthorities(map[string]crypto.PublicKey{"key-1": "test-1"})
+					sb.SetWITAuthorities(map[string]crypto.PublicKey{"key-1": "test-1"})
+				}
+			})
+		}
+		wg.Wait()
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for concurrent bundle reads and writes; possible deadlock")
+	}
+}
+
+func TestEqualConcurrentWithWriters(t *testing.T) {
+	// Equal must be safe to call while either bundle is being modified, and
+	// a bundle must always be equal to itself.
+	ca := test.NewCA(t, td)
+	a := spiffebundle.New(td)
+	b := spiffebundle.New(td)
+
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for range 1000 {
+				_ = a.Equal(b)
+				_ = b.Equal(a)
+				if !a.Equal(a) { //nolint:gocritic // comparing a bundle with itself is the point
+					t.Error("bundle is not equal to itself")
+				}
+			}
+		})
+		wg.Go(func() {
+			for range 1000 {
+				a.SetX509Authorities(ca.X509Authorities())
+				a.SetJWTAuthorities(ca.JWTAuthorities())
+				a.SetWITAuthorities(ca.JWTAuthorities())
+				a.SetRefreshHint(time.Minute)
+				a.SetSequenceNumber(1)
+				a.SetX509Authorities(nil)
+				a.SetJWTAuthorities(nil)
+				a.SetWITAuthorities(nil)
+				a.ClearRefreshHint()
+				a.ClearSequenceNumber()
+				b.SetX509Authorities(nil)
+				b.RemoveJWTAuthority("key-1")
+				b.RemoveWITAuthority("key-1")
+				b.ClearRefreshHint()
+				b.ClearSequenceNumber()
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func TestMLDSAAuthorities(t *testing.T) {
+	var x509Authorities []*x509.Certificate
+	jwtAuthorities := map[string]crypto.PublicKey{}
+	witAuthorities := map[string]crypto.PublicKey{}
+	for _, params := range test.MLDSAParameters {
+		cert, _ := test.CreateCACertificate(t, nil, nil, test.WithKey(test.NewMLDSAKey(t, params)))
+		x509Authorities = append(x509Authorities, cert)
+		jwtAuthorities["jwt-"+params] = test.NewMLDSAKey(t, params).Public()
+		witAuthorities["wit-"+params] = test.NewMLDSAKey(t, params).Public()
+	}
+
+	bundle := spiffebundle.New(td)
+	bundle.SetX509Authorities(x509Authorities)
+	bundle.SetJWTAuthorities(jwtAuthorities)
+	bundle.SetWITAuthorities(witAuthorities)
+
+	data, err := bundle.Marshal()
+	require.NoError(t, err)
+
+	parsed, err := spiffebundle.Parse(td, data)
+	require.NoError(t, err)
+	require.Equal(t, x509Authorities, parsed.X509Authorities())
+	requireMLDSAAuthoritiesEqual(t, jwtAuthorities, parsed.JWTAuthorities())
+	requireMLDSAAuthoritiesEqual(t, witAuthorities, parsed.WITAuthorities())
+	require.True(t, bundle.Equal(parsed))
+}
+
+// requireMLDSAAuthoritiesEqual checks that actual holds the same ML-DSA keys
+// under the same key IDs as expected.
+func requireMLDSAAuthoritiesEqual(t *testing.T, expected, actual map[string]crypto.PublicKey) {
+	t.Helper()
+	require.Len(t, actual, len(expected))
+	for kid, want := range expected {
+		got, ok := actual[kid]
+		require.True(t, ok, "missing authority %q", kid)
+		equal, err := cryptoutil.PublicKeyEqual(want, got)
+		require.NoError(t, err)
+		require.True(t, equal, "authority %q does not match", kid)
+	}
 }

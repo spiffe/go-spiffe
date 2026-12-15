@@ -15,6 +15,7 @@ import (
 	"github.com/go-jose/go-jose/v4/cryptosigner"
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/spiffe/go-spiffe/v2/bundle/jwtbundle"
+	"github.com/spiffe/go-spiffe/v2/internal/test"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"github.com/spiffe/go-spiffe/v2/svid/jwtsvid"
 	"github.com/stretchr/testify/require"
@@ -36,6 +37,9 @@ var (
 		jose.PS256,
 		jose.PS384,
 		jose.PS512,
+		jose.MLDSA44,
+		jose.MLDSA65,
+		jose.MLDSA87,
 	}
 )
 
@@ -128,6 +132,53 @@ func TestParseAndValidate(t *testing.T) {
 				return generateToken(tb, claims, key1, "authority1", "")
 			},
 			err: "jwtsvid: token missing exp claim",
+		},
+		{
+			name:   "empty audience claim",
+			bundle: bundle1,
+			generateToken: func(tb testing.TB) string {
+				claims := jwt.Claims{
+					Subject:  spiffeid.RequireFromPath(trustDomain1, "/host").String(),
+					Issuer:   "issuer",
+					Audience: []string{""},
+					Expiry:   expires,
+					IssuedAt: issuedAt,
+				}
+
+				return generateToken(tb, claims, key1, "authority1", "")
+			},
+			err: "jwtsvid: token has an empty aud claim value",
+		},
+		{
+			name:   "empty audience value in a list",
+			bundle: bundle1,
+			generateToken: func(tb testing.TB) string {
+				claims := jwt.Claims{
+					Subject:  spiffeid.RequireFromPath(trustDomain1, "/host").String(),
+					Issuer:   "issuer",
+					Audience: []string{"audience", ""},
+					Expiry:   expires,
+					IssuedAt: issuedAt,
+				}
+
+				return generateToken(tb, claims, key1, "authority1", "")
+			},
+			err: "jwtsvid: token has an empty aud claim value",
+		},
+		{
+			name:   "missing audience claim",
+			bundle: bundle1,
+			generateToken: func(tb testing.TB) string {
+				claims := jwt.Claims{
+					Subject:  spiffeid.RequireFromPath(trustDomain1, "/host").String(),
+					Issuer:   "issuer",
+					Expiry:   expires,
+					IssuedAt: issuedAt,
+				}
+
+				return generateToken(tb, claims, key1, "authority1", "")
+			},
+			err: "jwtsvid: token missing aud claim",
 		},
 		{
 			name:     "expired",
@@ -370,6 +421,50 @@ func TestParseInsecure(t *testing.T) {
 			err: "jwtsvid: token missing exp claim",
 		},
 		{
+			name: "empty audience claim",
+			generateToken: func(tb testing.TB) string {
+				claims := jwt.Claims{
+					Subject:  spiffeid.RequireFromPath(trustDomain1, "/host").String(),
+					Issuer:   "issuer",
+					Audience: []string{""},
+					Expiry:   expires,
+					IssuedAt: issuedAt,
+				}
+
+				return generateToken(tb, claims, key1, "key1", "")
+			},
+			err: "jwtsvid: token has an empty aud claim value",
+		},
+		{
+			name: "empty audience value in a list",
+			generateToken: func(tb testing.TB) string {
+				claims := jwt.Claims{
+					Subject:  spiffeid.RequireFromPath(trustDomain1, "/host").String(),
+					Issuer:   "issuer",
+					Audience: []string{"audience", ""},
+					Expiry:   expires,
+					IssuedAt: issuedAt,
+				}
+
+				return generateToken(tb, claims, key1, "key1", "")
+			},
+			err: "jwtsvid: token has an empty aud claim value",
+		},
+		{
+			name: "missing audience claim",
+			generateToken: func(tb testing.TB) string {
+				claims := jwt.Claims{
+					Subject:  spiffeid.RequireFromPath(trustDomain1, "/host").String(),
+					Issuer:   "issuer",
+					Expiry:   expires,
+					IssuedAt: issuedAt,
+				}
+
+				return generateToken(tb, claims, key1, "key1", "")
+			},
+			err: "jwtsvid: token missing aud claim",
+		},
+		{
 			name:     "expired",
 			audience: []string{"audience"},
 			generateToken: func(tb testing.TB) string {
@@ -551,6 +646,43 @@ func getSignerAlgorithm(signer crypto.Signer) (jose.SignatureAlgorithm, error) {
 	case ed25519.PublicKey:
 		return jose.EdDSA, nil
 	default:
+		// JOSE names the ML-DSA algorithms after their parameter sets.
+		if params, ok := test.MLDSAParameterSet(publicKey); ok {
+			return jose.SignatureAlgorithm(params), nil
+		}
 		return "", fmt.Errorf("unable to determine signature algorithm for public key type %T", publicKey)
+	}
+}
+
+func TestParseAndValidateMLDSA(t *testing.T) {
+	td := spiffeid.RequireTrustDomainFromString("trustdomain")
+	id := spiffeid.RequireFromPath(td, "/host")
+
+	for _, params := range test.MLDSAParameters {
+		t.Run(params, func(t *testing.T) {
+			key := test.NewMLDSAKey(t, params)
+			bundle := jwtbundle.New(td)
+			require.NoError(t, bundle.AddJWTAuthority("authority1", key.Public()))
+
+			claims := jwt.Claims{
+				Subject:  id.String(),
+				Issuer:   "issuer",
+				Expiry:   jwt.NewNumericDate(time.Now().Add(time.Minute)),
+				Audience: []string{"audience"},
+				IssuedAt: jwt.NewNumericDate(time.Now()),
+			}
+			token := generateToken(t, claims, key, "authority1", "")
+
+			svid, err := jwtsvid.ParseAndValidate(token, bundle, []string{"audience"})
+			require.NoError(t, err)
+			require.Equal(t, id, svid.ID)
+			require.Equal(t, token, svid.Marshal())
+
+			// A token signed by a different key with the same key ID fails
+			// signature verification.
+			otherToken := generateToken(t, claims, test.NewMLDSAKey(t, params), "authority1", "")
+			_, err = jwtsvid.ParseAndValidate(otherToken, bundle, []string{"audience"})
+			require.EqualError(t, err, "jwtsvid: unable to get claims from token: go-jose/go-jose: error in cryptographic primitive")
+		})
 	}
 }
