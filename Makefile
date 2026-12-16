@@ -12,8 +12,8 @@ help:
 	@echo "  test             - tests the code"
 	@echo "  generate         - generate protocol buffer and gRPC stub code (default)"
 	@echo "  generate-check   - ensure generated code is up to date"
-	@echo "  sync             - copy shared test support code from lite/ into the v2 module"
-	@echo "  sync-check       - ensure the copied test support code is up to date"
+	@echo "  sync             - generate the v2 code derived from lite/ (test support copies and re-exports)"
+	@echo "  sync-check       - ensure the v2 code derived from lite/ is up to date"
 	@echo "  lite-deps-check  - ensure the lite module stays free of heavyweight dependencies"
 
 # This repository contains two Go modules: the full github.com/spiffe/go-spiffe/v2
@@ -175,11 +175,13 @@ generate: $(apiprotos:.proto=.pb.go) $(apiprotos:.proto=_grpc.pb.go) sync
 # Go's internal/ visibility rule is lexical on import paths, so the v2 module
 # cannot import github.com/spiffe/go-spiffe/lite/internal/.... The lite module
 # owns the canonical copy of the test support code shared by both modules and
-# this target regenerates the v2 copy. See sync-check, which guards against
-# drift without needing the protobuf toolchain.
+# this target regenerates the v2 copy. It also regenerates the alias.go files
+# that re-export the lite packages at their v2 import paths. See sync-check,
+# which guards against drift without needing the protobuf toolchain.
 .PHONY: sync
-sync:
+sync: | go-check
 	@./hack/sync-lite-internal.sh
+	@$(go_path) go run ./internal/cmd/genalias
 
 %_grpc.pb.go: %.proto $(protoc_bin) $(protoc_gen_go_grpc_bin) FORCE
 	@echo "compiling proto $<..."

@@ -78,8 +78,10 @@ jobs:
           cache-dependency-path: "**/go.sum"
           go-version-file: go.mod
       # The v2 module cannot import the lite module's internal/ packages, so the
-      # test support code shared by both is copied. Fail if the copy is stale.
-      - name: Check synced test support code
+      # test support code shared by both is copied. The v2 packages that
+      # re-export the lite ones are generated too. Fail if either is stale, which
+      # also catches a lite symbol that is missing from the v2 API.
+      - name: Check code generated from the lite module
         run: make sync-check
       # The lite module exists to be cheap to depend on. Fail if it picks up
       # anything beyond go-jose.
