@@ -9,8 +9,8 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
-	"github.com/spiffe/go-spiffe/v2/exp/bundle/witbundle"
-	"github.com/spiffe/go-spiffe/v2/exp/svid/witsvid"
+	"github.com/spiffe/go-spiffe/lite/exp/bundle/witbundle"
+	"github.com/spiffe/go-spiffe/lite/exp/svid/witsvid"
 )
 
 const (

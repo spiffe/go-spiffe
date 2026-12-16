@@ -1,8 +1,8 @@
 package mtls
 
 import (
-	"github.com/spiffe/go-spiffe/v2/bundle/x509bundle"
-	"github.com/spiffe/go-spiffe/v2/svid/x509svid"
+	"github.com/spiffe/go-spiffe/lite/bundle/x509bundle"
+	"github.com/spiffe/go-spiffe/lite/svid/x509svid"
 )
 
 // Source is a source of both X509-SVIDs and X.509 bundles.

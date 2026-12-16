@@ -16,11 +16,11 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
-	"github.com/spiffe/go-spiffe/v2/exp/bundle/witbundle"
-	"github.com/spiffe/go-spiffe/v2/exp/svid/witsvid"
-	"github.com/spiffe/go-spiffe/v2/exp/witwpt"
-	"github.com/spiffe/go-spiffe/v2/internal/test"
-	"github.com/spiffe/go-spiffe/v2/spiffeid"
+	"github.com/spiffe/go-spiffe/lite/exp/bundle/witbundle"
+	"github.com/spiffe/go-spiffe/lite/exp/svid/witsvid"
+	"github.com/spiffe/go-spiffe/lite/exp/witwpt"
+	"github.com/spiffe/go-spiffe/lite/internal/test"
+	"github.com/spiffe/go-spiffe/lite/spiffeid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

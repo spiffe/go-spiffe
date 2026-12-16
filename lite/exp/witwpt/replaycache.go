@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/spiffe/go-spiffe/v2/spiffeid"
+	"github.com/spiffe/go-spiffe/lite/spiffeid"
 )
 
 // minSweepSize is the floor on how many entries accumulate before the memory

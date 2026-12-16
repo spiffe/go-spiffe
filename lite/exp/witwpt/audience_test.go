@@ -3,7 +3,7 @@ package witwpt_test
 import (
 	"testing"
 
-	"github.com/spiffe/go-spiffe/v2/exp/witwpt"
+	"github.com/spiffe/go-spiffe/lite/exp/witwpt"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
