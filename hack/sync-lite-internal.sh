@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Copies the test-support code shared by both modules from the lite module into
-# the v2 module.
+# Copies the internal code shared by both modules (test support and a few
+# helpers) from the lite module into the v2 module.
 #
 # Go's internal/ visibility rule is lexical on import paths, so packages under
 # github.com/spiffe/go-spiffe/v2/... cannot import
 # github.com/spiffe/go-spiffe/lite/internal/.... The lite module owns the
-# canonical copy and this script regenerates the v2 one. `make generate-check`
-# asserts the working tree is clean afterwards, so drift fails CI.
+# source and this script regenerates the v2 copy. `make sync-check` asserts the
+# working tree is clean afterwards, so drift fails CI.
 #
 # Only the internal/ import paths are rewritten. The copies keep importing the
 # lite module's public packages directly, which is fine because the v2 packages
