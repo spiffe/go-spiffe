@@ -79,6 +79,23 @@ func TestWatchBundle_FetchBundleCanceled(t *testing.T) {
 	assert.Equal(t, context.Canceled, err)
 }
 
+func TestWatchBundle_FetchBundleDeadlineExceeded(t *testing.T) {
+	be := fakebundleendpoint.New(t)
+	defer be.Shutdown()
+
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	watcher := &fakewatcher{
+		t:            t,
+		nextRefresh:  time.Second,
+		cancel:       func() {},
+		latestBundle: &spiffebundle.Bundle{},
+	}
+	err := federation.WatchBundle(ctx, td, be.FetchBundleURL(), watcher, federation.WithWebPKIRoots(be.RootCAs()))
+	assert.Equal(t, context.DeadlineExceeded, err)
+	assert.Equal(t, 0, watcher.onErrorCalls)
+}
+
 type fakewatcher struct {
 	t               *testing.T
 	nextRefresh     time.Duration

@@ -45,10 +45,10 @@ func WatchBundle(ctx context.Context, trustDomain spiffeid.TrustDomain, url stri
 	for {
 		bundle, err := FetchBundle(ctx, trustDomain, url, options...)
 		switch {
-		// Context was canceled when fetching bundle, so to avoid
-		// more calls to FetchBundle (because the timer could be expired at
-		// this point) we return now.
-		case ctx.Err() == context.Canceled:
+		// Context was canceled or its deadline passed when fetching bundle,
+		// so to avoid more calls to FetchBundle (because the timer could be
+		// expired at this point) we return now.
+		case ctx.Err() != nil:
 			return ctx.Err()
 		case err != nil:
 			watcher.OnError(err)
