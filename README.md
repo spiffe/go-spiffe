@@ -86,9 +86,10 @@ module, and CI fails when they are stale:
 - A few files under `internal/` that are copied from `lite/internal/`. Edit the
   copy under `lite/internal/` and run `make sync`.
 
-Releases go `lite` first. Tag `lite/vX.Y.Z`, bump the `lite` requirement in the
-root `go.mod`, run `make sync`, and then tag the `v2` module. The comment at the
-top of `go.work` has the full steps.
+The `lite` module is released before the `v2` module, because the root `go.mod`
+has to require a `lite` tag that already exists. Tag `lite/vX.Y.Z`, bump the
+`lite` requirement in the root `go.mod`, run `make sync`, and then tag the `v2`
+module. The comment at the top of `go.work` has the full steps.
 
 ## Supported Go Versions
 
