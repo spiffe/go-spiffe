@@ -73,6 +73,23 @@ streamed from the Workload API (e.g. secret rotation).
 
 The [examples](./examples) directory contains rich examples for a variety of circumstances.
 
+## Development
+
+Most changes need nothing beyond `make lint` and `make test`, which cover both
+modules. Two kinds of files in the `v2` module are generated from the `lite`
+module, and CI fails when they are stale:
+
+- The `alias.go` files that re-export the `lite` packages. They are generated
+  from the `lite` version that the root `go.mod` requires, so a change to the
+  `lite` API does not touch them. They change in the pull request that bumps
+  that requirement after a `lite` release.
+- A few files under `internal/` that are copied from `lite/internal/`. Edit the
+  copy under `lite/internal/` and run `make sync`.
+
+Releases go `lite` first. Tag `lite/vX.Y.Z`, bump the `lite` requirement in the
+root `go.mod`, run `make sync`, and then tag the `v2` module. The comment at the
+top of `go.work` has the full steps.
+
 ## Supported Go Versions
 
 This library tracks the minimum officially supported Go version (i.e. N-1). The

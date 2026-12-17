@@ -5,6 +5,8 @@ import (
 	"go/importer"
 	"go/parser"
 	"go/token"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -289,4 +291,38 @@ func parseSources(t *testing.T, fset *token.FileSet, prefix string, sources []st
 		files = append(files, file)
 	}
 	return files
+}
+
+func TestRequiredLiteDirHonorsReplace(t *testing.T) {
+	root := t.TempDir()
+	liteDir := filepath.Join(root, "lite")
+	writeFile(t, filepath.Join(root, "go.mod"), "module "+v2Module+"\n\n"+
+		"go 1.26\n\n"+
+		"require "+liteModule+" v0.0.0\n\n"+
+		"replace "+liteModule+" => ./lite\n")
+	writeFile(t, filepath.Join(liteDir, "go.mod"), "module "+liteModule+"\n\ngo 1.26\n")
+
+	dir, err := requiredLiteDir(root)
+	require.NoError(t, err)
+
+	// The temporary directory can be reached through a symlink.
+	want, err := filepath.EvalSymlinks(liteDir)
+	require.NoError(t, err)
+	got, err := filepath.EvalSymlinks(dir)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+}
+
+func TestRequiredLiteDirWithoutRequirement(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "go.mod"), "module "+v2Module+"\n\ngo 1.26\n")
+
+	_, err := requiredLiteDir(root)
+	require.ErrorContains(t, err, liteModule)
+}
+
+func writeFile(t *testing.T, name, content string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Dir(name), 0o755))
+	require.NoError(t, os.WriteFile(name, []byte(content), 0o600))
 }

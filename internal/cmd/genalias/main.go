@@ -2,11 +2,19 @@
 // github.com/spiffe/go-spiffe/lite module at their original
 // github.com/spiffe/go-spiffe/v2 import paths.
 //
-// For every importable package under lite/ it writes an alias.go file into the
-// directory with the same relative path in the v2 module. Types, constants and
-// variables are re-exported by alias or assignment. Functions are re-exported
-// as real functions that forward to the lite implementation, so that the v2
-// API keeps declaring functions and callers cannot reassign them.
+// For every importable package of the lite module it writes an alias.go file
+// into the directory with the same relative path in the v2 module. Types,
+// constants and variables are re-exported by alias or assignment. Functions
+// are re-exported as real functions that forward to the lite implementation,
+// so that the v2 API keeps declaring functions and callers cannot reassign
+// them.
+//
+// The lite packages are read at the version the root go.mod requires, which is
+// the version consumers of the v2 module build against, and not from the lite/
+// directory. A change to the lite API therefore needs no change in the v2
+// module. The re-exports change when the lite requirement is bumped to a
+// release that has the new API. While the root go.mod replaces the lite module
+// with the lite/ directory, that directory is what is read.
 //
 // A lite function whose signature names an unexported type cannot be wrapped,
 // and makes the generated package fail to compile.
@@ -27,6 +35,7 @@ import (
 	"io/fs"
 	"log"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
@@ -53,7 +62,16 @@ func main() {
 }
 
 func run(root string) error {
-	liteRoot := filepath.Join(root, "lite")
+	// The source importer resolves the imports of the lite packages through
+	// the go command. Outside the workspace it resolves them the way the root
+	// go.mod does, consistently with requiredLiteDir.
+	if err := os.Setenv("GOWORK", "off"); err != nil {
+		return err
+	}
+	liteRoot, err := requiredLiteDir(root)
+	if err != nil {
+		return err
+	}
 	dirs, err := packageDirs(liteRoot)
 	if err != nil {
 		return err
@@ -82,6 +100,48 @@ func run(root string) error {
 		fmt.Printf("generated %s from %s\n", path.Join(filepath.ToSlash(rel), outputFile), litePath)
 	}
 	return nil
+}
+
+// requiredLiteDir returns the directory holding the source of the lite module
+// at the version required by the go.mod in root, downloading it if needed. A
+// replace directive in that go.mod is honored.
+func requiredLiteDir(root string) (string, error) {
+	dir, err := goOutput(root, "list", "-m", "-f", "{{.Dir}}", liteModule)
+	if err != nil {
+		return "", err
+	}
+	if dir != "" {
+		return dir, nil
+	}
+
+	// The go command reports no directory for a module that is not in the
+	// module cache yet.
+	if _, err := goOutput(root, "mod", "download", liteModule); err != nil {
+		return "", err
+	}
+	dir, err = goOutput(root, "list", "-m", "-f", "{{.Dir}}", liteModule)
+	if err != nil {
+		return "", err
+	}
+	if dir == "" {
+		return "", fmt.Errorf("the go command reports no directory for %s", liteModule)
+	}
+	return dir, nil
+}
+
+// goOutput runs the go command in dir, outside any workspace, and returns its
+// trimmed standard output.
+func goOutput(dir string, args ...string) (string, error) {
+	cmd := exec.Command("go", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOWORK=off")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("go %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return strings.TrimSpace(string(out)), nil
 }
 
 // packageDirs returns the directories under liteRoot that can hold an
