@@ -77,21 +77,22 @@ jobs:
           cache: true
           cache-dependency-path: "**/go.sum"
           go-version-file: go.mod
-      # The v2 module cannot import the lite module's internal/ packages, so the
-      # internal code shared by both is copied. The v2 packages that re-export
-      # the lite ones are generated from the lite version that go.mod requires.
-      # Fail if either is stale, which also catches a symbol of that lite
-      # version that is missing from the v2 API.
+      # The v2 packages that re-export the lite ones are generated from the
+      # lite version that go.mod requires. Fail if they are stale, which also
+      # catches a symbol of that lite version that is missing from the v2 API.
       - name: Check code generated from the lite module
         run: make sync-check
       # The lite module exists to be cheap to depend on. Fail if it picks up
       # anything beyond go-jose.
       - name: Check lite module dependencies
         run: make lite-deps-check
-      # go.work makes local builds resolve the lite module from disk. Confirm
-      # the v2 module also builds the way a consumer resolves it.
+      # go.work makes local builds and tests resolve the lite module from disk.
+      # Confirm the v2 module also builds and passes its tests the way a
+      # consumer resolves it.
       - name: Build outside the workspace
         run: GOWORK=off go build ./...
+      - name: Test outside the workspace
+        run: GOWORK=off go test ./...
 
   lint-windows:
     runs-on: windows-2022

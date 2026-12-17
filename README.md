@@ -75,16 +75,19 @@ The [examples](./examples) directory contains rich examples for a variety of cir
 
 ## Development
 
-Most changes need nothing beyond `make lint` and `make test`, which cover both
-modules. Two kinds of files in the `v2` module are generated from the `lite`
-module, and CI fails when they are stale:
+Changes need nothing beyond `make lint` and `make test`, which cover both
+modules.
 
-- The `alias.go` files that re-export the `lite` packages. They are generated
-  from the `lite` version that the root `go.mod` requires, so a change to the
-  `lite` API does not touch them. They change in the pull request that bumps
-  that requirement after a `lite` release.
-- A few files under `internal/` that are copied from `lite/internal/`. Edit the
-  copy under `lite/internal/` and run `make sync`.
+The `alias.go` files that re-export the `lite` packages in the `v2` module are
+generated, and CI fails when they are stale. They are generated from the `lite`
+version that the root `go.mod` requires, so a change to the `lite` API does not
+touch them. They change in the pull request that bumps that requirement after a
+`lite` release.
+
+One module cannot import the other's `internal/` packages, so a few internal
+helpers exist in both, under `internal/` and under `lite/internal/` (`pemutil`,
+`x509util`, `slogutil` and part of `test`). Nothing keeps the two copies the
+same. A fix to one of them usually belongs in the other too.
 
 The `lite` module is released before the `v2` module, because the root `go.mod`
 has to require a `lite` tag that already exists. Tag `lite/vX.Y.Z`, bump the

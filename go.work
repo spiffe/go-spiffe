@@ -2,7 +2,8 @@
 // root and the lightweight github.com/spiffe/go-spiffe/lite under lite/. The
 // workspace makes local builds and tests resolve lite from disk.
 //
-// Releasing is therefore two steps, lite first:
+// The lite module is released before the v2 module, because the root go.mod
+// has to require a lite tag that already exists:
 //
 //  1. Tag the lite module:  lite/vX.Y.Z
 //  2. In the root go.mod, drop the `replace` directive and set the lite
