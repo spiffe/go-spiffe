@@ -1,0 +1,27 @@
+// This repository contains two Go modules: github.com/spiffe/go-spiffe/v2 at the
+// root and the lightweight github.com/spiffe/go-spiffe/lite under lite/. The
+// workspace makes local builds and tests resolve lite from disk.
+//
+// The lite module is released before the v2 module, because the root go.mod
+// has to require a lite tag that already exists:
+//
+//  1. Tag the lite module:  lite/vX.Y.Z
+//  2. In the root go.mod, drop the `replace` directive and set the lite
+//     `require` to the version just tagged.
+//  3. Run `GOWORK=off go mod tidy`.
+//  4. Run `make sync`, which regenerates the v2 re-exports from the lite
+//     version just required.
+//  5. Confirm `GOWORK=off go build ./...` succeeds, which is how consumers
+//     resolve the dependency.
+//  6. Tag the v2 module:  vX.Y.Z
+//
+// The `replace` directive exists so the repository builds before lite has ever
+// been tagged. Consumers ignore `replace` directives in dependency go.mod files,
+// so the `require` line must point at a real tag by release time.
+
+go 1.26.0
+
+use (
+	.
+	./lite
+)

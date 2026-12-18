@@ -12,6 +12,15 @@ help:
 	@echo "  test             - tests the code"
 	@echo "  generate         - generate protocol buffer and gRPC stub code (default)"
 	@echo "  generate-check   - ensure generated code is up to date"
+	@echo "  sync             - generate the v2 re-exports of the lite packages"
+	@echo "  sync-check       - ensure the v2 re-exports of the lite packages are up to date"
+	@echo "  lite-deps-check  - ensure the lite module stays free of heavyweight dependencies"
+
+# This repository contains two Go modules: the full github.com/spiffe/go-spiffe/v2
+# module rooted here, and the lightweight github.com/spiffe/go-spiffe/lite module
+# under lite/. Neither `go` nor golangci-lint expands ./... across module
+# boundaries, so anything that walks packages has to iterate over both.
+modules := . lite
 
 # Used to force some rules to run every time
 FORCE: ;
@@ -123,7 +132,10 @@ endif
 
 .PHONY: lint
 lint: $(golangci_lint_bin) | go-check
-	@PATH="$(go_bin_dir):$(PATH)" $(golangci_lint_bin) run ./...
+	@for mod in $(modules); do \
+		echo "Linting $$mod..."; \
+		(cd $$mod && PATH="$(go_bin_dir):$(PATH)" $(golangci_lint_bin) run ./...) || exit 1; \
+	done
 
 $(golangci_lint_bin):
 	@echo "Installing golangci-lint $(golangci_lint_version)..."
@@ -135,9 +147,12 @@ $(golangci_lint_bin):
 # Tidy
 #############################################################################
 
-.PHONY: test
+.PHONY: tidy
 tidy: | go-check
-	@$(go_path) go mod tidy
+	@for mod in $(modules); do \
+		echo "Tidying $$mod..."; \
+		(cd $$mod && $(go_path) go mod tidy) || exit 1; \
+	done
 
 #############################################################################
 # Testing
@@ -145,14 +160,27 @@ tidy: | go-check
 
 .PHONY: test
 test: | go-check
-	@$(go_path) go test -race ./...
+	@for mod in $(modules); do \
+		echo "Testing $$mod..."; \
+		(cd $$mod && $(go_path) go test -race ./...) || exit 1; \
+	done
 
 #############################################################################
 # Code Generation
 #############################################################################
 
 .PHONY: generate
-generate: $(apiprotos:.proto=.pb.go) $(apiprotos:.proto=_grpc.pb.go)
+generate: $(apiprotos:.proto=.pb.go) $(apiprotos:.proto=_grpc.pb.go) sync
+
+# Regenerates the alias.go files that re-export the lite packages at their v2
+# import paths. They are generated from the lite version that go.mod requires,
+# so they only change when that requirement is bumped. While go.mod replaces
+# the lite module with the lite/ directory, that directory is the required
+# version, and they also change with the lite API. See sync-check, which guards
+# against drift without needing the protobuf toolchain.
+.PHONY: sync
+sync: | go-check
+	@$(go_path) go run ./internal/cmd/genalias
 
 %_grpc.pb.go: %.proto $(protoc_bin) $(protoc_gen_go_grpc_bin) FORCE
 	@echo "compiling proto $<..."
@@ -199,6 +227,45 @@ ifneq ($(git_dirty),)
 endif
 	@$(MAKE) generate
 	@$(MAKE) git-clean-check
+
+# Unlike generate-check, this needs no protobuf toolchain, so it is cheap enough
+# to run on every PR.
+.PHONY: sync-check
+sync-check:
+ifneq ($(git_dirty),)
+	$(error sync-check must be invoked on a clean repository)
+endif
+	@$(MAKE) sync
+	@$(MAKE) git-clean-check
+
+#############################################################################
+# Lite Module Dependency Check
+#############################################################################
+
+# The entire point of the lite module is that it stays cheap to depend on.
+# Assert that the modules backing its importable packages are exactly these.
+# Each go list runs on its own, and not at the head of a pipeline, so that a
+# package that fails to load fails the check.
+lite_allowed_deps := \
+	github.com/go-jose/go-jose/v4 \
+	github.com/spiffe/go-spiffe/lite
+
+.PHONY: lite-deps-check
+lite-deps-check: | go-check
+	@echo "Checking that the lite module stays lightweight..."
+	@cd lite && \
+		all=$$($(go_path) go list ./...) && \
+		pkgs=$$(echo "$$all" | grep -v '/internal') && \
+		deps=$$($(go_path) go list -deps -f '{{if .Module}}{{.Module.Path}}{{end}}' $$pkgs) && \
+		actual=$$(echo "$$deps" | sort -u) && \
+		expected=$$(printf '%s\n' $(lite_allowed_deps) | sort -u) && \
+		if [ "$$actual" != "$$expected" ]; then \
+			echo "Unexpected dependency set for the lite module."; \
+			echo "expected:"; echo "$$expected" | sed 's/^/  /'; \
+			echo "actual:"; echo "$$actual" | sed 's/^/  /'; \
+			exit 1; \
+		fi
+	@echo "Lite module dependencies are OK."
 
 .PHONY: git-clean-check
 git-clean-check:
