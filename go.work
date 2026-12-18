@@ -8,11 +8,12 @@
 //  1. Tag the lite module:  lite/vX.Y.Z
 //  2. In the root go.mod, drop the `replace` directive and set the lite
 //     `require` to the version just tagged.
-//  3. Run `GOWORK=off go mod tidy` and confirm `GOWORK=off go build ./...`
-//     succeeds, which is how consumers resolve the dependency.
+//  3. Run `GOWORK=off go mod tidy`.
 //  4. Run `make sync`, which regenerates the v2 re-exports from the lite
 //     version just required.
-//  5. Tag the v2 module:  vX.Y.Z
+//  5. Confirm `GOWORK=off go build ./...` succeeds, which is how consumers
+//     resolve the dependency.
+//  6. Tag the v2 module:  vX.Y.Z
 //
 // The `replace` directive exists so the repository builds before lite has ever
 // been tagged. Consumers ignore `replace` directives in dependency go.mod files,

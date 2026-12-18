@@ -34,6 +34,7 @@ import (
 	"go/types"
 	"io/fs"
 	"log"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -50,6 +51,12 @@ const (
 	liteName = "lite"
 
 	outputFile = "alias.go"
+
+	deprecatedMarker = "Deprecated:"
+
+	// copyNoteFormat takes liteName and the name of a variable.
+	copyNoteFormat = "This variable is a copy of [%s.%s]. Assigning to one does not\n" +
+		"change the other.\n"
 )
 
 func main() {
@@ -280,7 +287,7 @@ func generate(
 	g.writeImports(&out)
 	writeGroup(&out, "type", typeNames, docs)
 	writeGroup(&out, "const", constNames, docs)
-	writeGroup(&out, "var", varNames, docs)
+	writeGroup(&out, "var", varNames, withCopyNotes(docs, varNames))
 	out.Write(funcs.Bytes())
 
 	src, err := format.Source(out.Bytes())
@@ -332,13 +339,46 @@ func collectDocs(file *ast.File, docs map[string]string) {
 	}
 }
 
-// specDoc returns the doc comment of a spec in decl. A declaration with a
-// single spec usually carries the comment itself.
+// specDoc returns the doc comment of a spec in decl. A spec without a comment
+// of its own takes the one on the declaration, which is where a declaration
+// with a single spec usually carries it. A deprecation notice on a group
+// covers every spec in it, so a spec with its own comment still gets it.
 func specDoc(decl *ast.GenDecl, doc *ast.CommentGroup) string {
-	if doc == nil && len(decl.Specs) == 1 {
-		doc = decl.Doc
+	if doc == nil {
+		return decl.Doc.Text()
 	}
-	return doc.Text()
+	text := doc.Text()
+	notice := deprecationNotice(decl.Doc.Text())
+	if notice == "" || deprecationNotice(text) != "" {
+		return text
+	}
+	return text + "\n" + notice
+}
+
+// deprecationNotice returns the paragraph of doc that starts with the marker
+// of a deprecated declaration, or an empty string if there is none.
+func deprecationNotice(doc string) string {
+	for paragraph := range strings.SplitSeq(doc, "\n\n") {
+		if strings.HasPrefix(paragraph, deprecatedMarker) {
+			return strings.TrimRight(paragraph, "\n") + "\n"
+		}
+	}
+	return ""
+}
+
+// withCopyNotes returns docs with a note added to the comment of each of the
+// given variables. Go cannot alias a variable, so the generated one is a copy
+// and assigning to it does not reach the code in the lite module.
+func withCopyNotes(docs map[string]string, varNames []string) map[string]string {
+	noted := maps.Clone(docs)
+	for _, name := range varNames {
+		note := fmt.Sprintf(copyNoteFormat, liteName, name)
+		if doc := noted[name]; doc != "" {
+			note = doc + "\n" + note
+		}
+		noted[name] = note
+	}
+	return noted
 }
 
 func isGeneric(typ types.Type) bool {

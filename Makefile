@@ -174,8 +174,10 @@ generate: $(apiprotos:.proto=.pb.go) $(apiprotos:.proto=_grpc.pb.go) sync
 
 # Regenerates the alias.go files that re-export the lite packages at their v2
 # import paths. They are generated from the lite version that go.mod requires,
-# so they only change when that requirement is bumped. See sync-check, which
-# guards against drift without needing the protobuf toolchain.
+# so they only change when that requirement is bumped. While go.mod replaces
+# the lite module with the lite/ directory, that directory is the required
+# version, and they also change with the lite API. See sync-check, which guards
+# against drift without needing the protobuf toolchain.
 .PHONY: sync
 sync: | go-check
 	@$(go_path) go run ./internal/cmd/genalias
@@ -242,6 +244,8 @@ endif
 
 # The entire point of the lite module is that it stays cheap to depend on.
 # Assert that the modules backing its importable packages are exactly these.
+# Each go list runs on its own, and not at the head of a pipeline, so that a
+# package that fails to load fails the check.
 lite_allowed_deps := \
 	github.com/go-jose/go-jose/v4 \
 	github.com/spiffe/go-spiffe/lite
@@ -250,8 +254,10 @@ lite_allowed_deps := \
 lite-deps-check: | go-check
 	@echo "Checking that the lite module stays lightweight..."
 	@cd lite && \
-		pkgs=$$($(go_path) go list ./... | grep -v '/internal') && \
-		actual=$$($(go_path) go list -deps -f '{{if .Module}}{{.Module.Path}}{{end}}' $$pkgs | sort -u) && \
+		all=$$($(go_path) go list ./...) && \
+		pkgs=$$(echo "$$all" | grep -v '/internal') && \
+		deps=$$($(go_path) go list -deps -f '{{if .Module}}{{.Module.Path}}{{end}}' $$pkgs) && \
+		actual=$$(echo "$$deps" | sort -u) && \
 		expected=$$(printf '%s\n' $(lite_allowed_deps) | sort -u) && \
 		if [ "$$actual" != "$$expected" ]; then \
 			echo "Unexpected dependency set for the lite module."; \

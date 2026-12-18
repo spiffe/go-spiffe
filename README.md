@@ -21,20 +21,23 @@ This repository hosts two Go modules:
 | Full | `github.com/spiffe/go-spiffe/v2` | gRPC, protobuf, go-jose |
 | Lite | `github.com/spiffe/go-spiffe/lite` | go-jose |
 
-`lite` holds the SPIFFE types and logic that need no gRPC: SPIFFE ID and trust
-domain parsing, X.509/JWT/SPIFFE bundles, X509-SVIDs and JWT-SVIDs, TLS config
-construction, and federation. Reach for it when your workload receives its
-identity some way other than the Workload API — for example from files — and you
-would rather not take on the gRPC dependency tree.
+`lite` holds the SPIFFE types and logic that need no gRPC. That is SPIFFE ID
+and trust domain parsing, X.509/JWT/SPIFFE bundles, X509-SVIDs and JWT-SVIDs,
+TLS config construction, federation, the `logger` package, the `mtls` source
+interface, and the experimental WIT-SVID, WIT bundle and Workload Proof Token
+packages under `exp`. Reach for it when your workload receives its identity
+some way other than the Workload API, for example from files, and you would
+rather not take on the gRPC dependency tree.
 
 The `v2` module is the full library. It adds the [SPIFFE Workload
 API](https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE_Workload_API.md)
-client, `spiffetls`, and the gRPC credentials helpers on top of `lite`, and
-re-exports every `lite` symbol at its original `v2` import path. Existing code
-importing `github.com/spiffe/go-spiffe/v2/...` needs no changes.
+client, `spiffetls`, the gRPC credentials helpers and the experimental
+`brokerapi` client on top of `lite`, and re-exports every `lite` symbol at its
+original `v2` import path. Existing code importing
+`github.com/spiffe/go-spiffe/v2/...` needs no changes.
 
-Moving from `v2` to `lite` is an import path rewrite, since the package layout is
-the same:
+For the packages that `lite` provides, moving from `v2` to `lite` is an import
+path rewrite, since the package layout is the same:
 
 ```
 github.com/spiffe/go-spiffe/v2/spiffeid  ->  github.com/spiffe/go-spiffe/lite/spiffeid
@@ -80,9 +83,16 @@ modules.
 
 The `alias.go` files that re-export the `lite` packages in the `v2` module are
 generated, and CI fails when they are stale. They are generated from the `lite`
-version that the root `go.mod` requires, so a change to the `lite` API does not
-touch them. They change in the pull request that bumps that requirement after a
-`lite` release.
+version that the root `go.mod` requires. Once that is a released version, a
+change to the `lite` API does not touch them, and they change in the pull
+request that bumps the requirement after a `lite` release. Until the first
+`lite` release the root `go.mod` replaces `lite` with the `lite/` directory, so
+a change to the `lite` API needs `make sync` in the same pull request.
+
+Code in the `v2` module can only use the `lite` API of the version that the
+root `go.mod` requires. `make test` resolves `lite` from disk through `go.work`
+and passes with newer API. The build outside the workspace
+(`GOWORK=off go build ./...`), which CI runs, fails.
 
 One module cannot import the other's `internal/` packages, so a few internal
 helpers exist in both, under `internal/` and under `lite/internal/` (`pemutil`,

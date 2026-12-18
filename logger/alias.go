@@ -22,9 +22,15 @@ type (
 var (
 	// Null is a no-op logger. It is used to suppress logging and is the default
 	// logger for the library.
+	//
+	// This variable is a copy of [lite.Null]. Assigning to one does not
+	// change the other.
 	Null = lite.Null
 
 	// Std is a logger that uses the Go standard log library.
+	//
+	// This variable is a copy of [lite.Std]. Assigning to one does not
+	// change the other.
 	Std = lite.Std
 )
 

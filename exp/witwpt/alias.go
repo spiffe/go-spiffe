@@ -82,6 +82,9 @@ const (
 
 var (
 	// ErrReplayed is returned by a ReplayCache for a proof it has already recorded.
+	//
+	// This variable is a copy of [lite.ErrReplayed]. Assigning to one does not
+	// change the other.
 	ErrReplayed = lite.ErrReplayed
 )
 

@@ -3,8 +3,8 @@ package tlsconfig_test
 import (
 	"testing"
 
-	"github.com/spiffe/go-spiffe/v2/spiffeid"
-	"github.com/spiffe/go-spiffe/v2/spiffetls/tlsconfig"
+	"github.com/spiffe/go-spiffe/lite/spiffeid"
+	"github.com/spiffe/go-spiffe/lite/spiffetls/tlsconfig"
 	"github.com/stretchr/testify/assert"
 )
 
