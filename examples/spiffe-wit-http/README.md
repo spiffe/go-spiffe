@@ -81,8 +81,8 @@ A rejected request gets an empty body and a status that depends on what failed:
 | Failure | Status |
 |---|---|
 | No credentials at all | `401 Unauthorized` with `WWW-Authenticate: WPT`, so the caller learns the scheme |
-| The WIT-SVID is missing or invalid | `400 Bad Request` (`workload-creds` §5.2 advises against `401` for it) |
-| The proof is missing, invalid, or replayed | `401 Unauthorized` with `WWW-Authenticate: WPT` (`wpt-02` §2.1) |
+| The WIT-SVID is missing or invalid | `400 Bad Request` (`workload-creds-02` §5.2 advises against `401` for it) |
+| The proof is missing, invalid, or replayed, or the request carries a `Txn-Token` | `401 Unauthorized` with `WWW-Authenticate: WPT` (`wpt-02` §2.1) |
 | The authorizer refuses the peer, or the channel is not TLS (`withttp.ErrInsecureTransport`) | `403 Forbidden` |
 | The replay cache fails | `503 Service Unavailable`, since the caller's credentials may be fine |
 

@@ -40,15 +40,17 @@ func WithErrorHandler(handler func(r *http.Request, err error)) ServerOption {
 }
 
 // Middleware returns a decorator that verifies each request's WIT-SVID and proof,
-// authorizes the peer, and passes the verified credential to the handler through
-// the request context. It fails if verifier, audience or authorizer is nil.
+// authorizes the peer, and passes the request to the handler with the verified
+// credential in its context and without the Workload-Identity-Token and
+// Authorization headers. It fails if verifier, audience or authorizer is nil.
 //
 // A rejected request gets an empty body and a status by cause:
-//   - 400: invalid WIT-SVID (workload-creds §5.2 advises against 401 for it)
-//   - 401 with a WPT challenge: invalid proof, or no credentials at all (wpt-02 §2.1)
+//   - 400: invalid WIT-SVID (workload-creds-02 §5.2 advises against 401 for it)
+//   - 401 with a WPT challenge: invalid proof, no credentials at all, or a
+//     Txn-Token the proof cannot bind (wpt-02 §2.1)
 //   - 403: authorizer refusal, or ErrInsecureTransport
 //   - 503: replay cache failure
-//   - 500: any other verification error, such as the caller canceling
+//   - 500: any other verification error
 func Middleware(verifier *witwpt.Verifier, audience witwpt.AudienceMatcher,
 	authorizer witwpt.Authorizer, opts ...ServerOption) (func(http.Handler) http.Handler, error) {
 	switch {
@@ -113,6 +115,12 @@ func authenticate(r *http.Request, verifier *witwpt.Verifier, audience witwpt.Au
 	proofToken, err := wptCredential(authorization)
 	if err != nil {
 		return nil, http.StatusUnauthorized, &witwpt.Error{Stage: witwpt.StageProof, Err: err}
+	}
+	if len(r.Header.Values(headerTxnToken)) > 0 {
+		return nil, http.StatusUnauthorized, &witwpt.Error{
+			Stage: witwpt.StageProof,
+			Err:   errors.New("binding a Txn-Token to the proof is not supported"),
+		}
 	}
 
 	svid, err := verifier.Verify(r.Context(), witToken, proofToken, audience)

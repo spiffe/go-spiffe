@@ -216,6 +216,60 @@ func TestRoundTripperNilBaseUsesDefaultTransport(t *testing.T) {
 	assert.Equal(t, f.svid.Marshal(), gotWIT)
 }
 
+func TestRoundTripperDropsAnEmptyQueryFromTheAudience(t *testing.T) {
+	f := newFixture(t)
+	base := &capturingTransport{}
+	rt := newRoundTripper(t, staticSource{svid: f.svid}, base)
+
+	resp, err := rt.RoundTrip(httptest.NewRequest("GET", "https://server.example.org/v2/orders?", nil))
+	require.NoError(t, err)
+	defer resp.Body.Close()
+
+	assert.Equal(t, "https://server.example.org/v2/orders", proofClaims(t, f, base.got)["aud"])
+}
+
+func TestRoundTripperRefusesATxnToken(t *testing.T) {
+	// The proof would have to bind it with tth (wpt-02 §2), which Mint cannot do.
+	f := newFixture(t)
+	base := &capturingTransport{}
+	rt := newRoundTripper(t, staticSource{svid: f.svid}, base)
+
+	request := httptest.NewRequest("GET", "https://server.example.org/", nil)
+	request.Header.Set("Txn-Token", "txn")
+	_, err := rt.RoundTrip(request) //nolint:bodyclose // no response on the error path
+	require.ErrorContains(t, err, "Txn-Token")
+	assert.Nil(t, base.got)
+}
+
+func TestRoundTripperRedirectsWithoutATraceableChain(t *testing.T) {
+	f := newFixture(t)
+	base := &capturingTransport{}
+	rt := newRoundTripper(t, staticSource{svid: f.svid}, base)
+
+	t.Run("a hop whose previous response has no request is sent without tokens", func(t *testing.T) {
+		request := httptest.NewRequest("GET", "https://other.example.org/", nil)
+		request.Header.Set(withttp.HeaderWIT, "copied-by-http-client")
+		request.Response = &http.Response{}
+		resp, err := rt.RoundTrip(request)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		assert.Empty(t, base.got.Header.Values(withttp.HeaderWIT))
+		assert.Empty(t, base.got.Header.Values("Authorization"))
+		assert.Equal(t, "copied-by-http-client", request.Header.Get(withttp.HeaderWIT),
+			"the caller's request must not be modified")
+	})
+
+	t.Run("a response the base transport left without a request records one", func(t *testing.T) {
+		rt := newRoundTripper(t, staticSource{svid: f.svid}, requestlessTransport{})
+		request := httptest.NewRequest("GET", "https://server.example.org/", nil)
+		resp, err := rt.RoundTrip(request)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		require.NotNil(t, resp.Request)
+		assert.Equal(t, request.URL.String(), resp.Request.URL.String())
+	})
+}
+
 func TestRoundTripperUsesTheRequestHostForTheAudience(t *testing.T) {
 	// A client dialing an address but naming a virtual host must mint for the
 	// authority the server sees.
@@ -310,6 +364,16 @@ func TestRoundTripperDoesNotFollowRedirectsToAnotherOrigin(t *testing.T) {
 	assert.Empty(t, otherWIT, "nor a further redirect within that origin")
 	assert.Empty(t, otherAuthorization)
 
+	// http.Client copies the caller's headers to every hop, so a credential set
+	// on the first request must still be removed on the way to another origin.
+	request, err := http.NewRequest("GET", origin.URL+"/elsewhere", nil)
+	require.NoError(t, err)
+	request.Header.Set(withttp.HeaderWIT, "set-by-the-caller")
+	resp, err = client.Do(request)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	assert.Empty(t, otherWIT, "nor a credential the caller set")
+
 	resp, err = client.Get(origin.URL + "/here")
 	require.NoError(t, err)
 	require.NoError(t, resp.Body.Close())
@@ -352,6 +416,13 @@ func proofClaims(t *testing.T, f *fixture, r *http.Request) map[string]any {
 	var claims map[string]any
 	require.NoError(t, tok.Claims(f.cnfKey.Public(), &claims))
 	return claims
+}
+
+// requestlessTransport returns responses without Request set, as a cache may.
+type requestlessTransport struct{}
+
+func (requestlessTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 }
 
 type closeRecorder struct {

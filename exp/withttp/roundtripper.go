@@ -7,7 +7,7 @@
 // the verified credential in the request context.
 //
 // The WIT-SVID and its proof must travel over a server-authenticated TLS
-// connection (draft-ietf-wimse-workload-creds §9.5). That channel remains the
+// connection (draft-ietf-wimse-workload-creds-02 §9.5). That channel remains the
 // caller's own: this package composes over a supplied transport rather than
 // building one.
 package withttp
@@ -24,7 +24,7 @@ import (
 
 const (
 	// HeaderWIT carries the WIT-SVID's compact serialization, per
-	// draft-ietf-wimse-workload-creds §5.1.1. The credential MUST NOT be sent in
+	// draft-ietf-wimse-workload-creds-02 §5.1.1. The credential MUST NOT be sent in
 	// the Authorization header, which would imply bearer-token semantics.
 	HeaderWIT = "Workload-Identity-Token"
 
@@ -33,7 +33,13 @@ const (
 	AuthScheme = "WPT"
 )
 
-const headerAuthorization = "Authorization"
+const (
+	headerAuthorization = "Authorization"
+
+	// A proof for a request carrying a Transaction Token must bind it with tth
+	// (wpt-02 §2), which Mint and Verify do not support.
+	headerTxnToken = "Txn-Token"
+)
 
 // ClientOption configures the client side of WIT authentication.
 type ClientOption interface {
@@ -61,7 +67,8 @@ func (trustedTransportOption) configureServer(c *serverConfig) { c.trustedTransp
 
 // NewRoundTripper returns an http.RoundTripper that attaches the source's
 // WIT-SVID and a freshly minted proof to every request, then delegates to base
-// (http.DefaultTransport if nil). A redirect to another origin is sent without them.
+// (http.DefaultTransport if nil). A redirect to another origin is sent without them,
+// and a request carrying a Txn-Token is refused, since the proof cannot bind it.
 func NewRoundTripper(source witsvid.Source, base http.RoundTripper,
 	opts ...ClientOption) (http.RoundTripper, error) {
 	if source == nil {
@@ -84,7 +91,10 @@ func (rt *roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	// Like net/http with Authorization, the credential does not follow a
 	// redirect to another origin, which the caller never chose.
 	if crossOriginRedirect(req) {
-		return rt.transport().RoundTrip(req)
+		req = req.Clone(req.Context())
+		req.Header.Del(HeaderWIT)
+		req.Header.Del(headerAuthorization)
+		return rt.send(req)
 	}
 
 	header, err := rt.authenticate(req)
@@ -104,7 +114,17 @@ func (rt *roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	for name, values := range header {
 		req.Header[name] = values
 	}
-	return rt.transport().RoundTrip(req)
+	return rt.send(req)
+}
+
+// send delegates req, recording it on the response when the base transport
+// does not, so that crossOriginRedirect can trace the redirect chain.
+func (rt *roundTripper) send(req *http.Request) (*http.Response, error) {
+	resp, err := rt.transport().RoundTrip(req)
+	if resp != nil && resp.Request == nil {
+		resp.Request = req
+	}
+	return resp, err
 }
 
 // authenticate returns the headers carrying the WIT-SVID and a proof for req.
@@ -120,6 +140,9 @@ func (rt *roundTripper) authenticate(req *http.Request) (http.Header, error) {
 	if len(req.Header.Values(headerAuthorization)) > 0 || req.URL.User != nil {
 		return nil, errors.New(
 			"request already carries Authorization credentials, which the WPT replaces")
+	}
+	if len(req.Header.Values(headerTxnToken)) > 0 {
+		return nil, errors.New("binding a Txn-Token to the proof is not supported")
 	}
 
 	svid, err := rt.source.GetWITSVID()
@@ -160,17 +183,21 @@ func clientTargetURI(req *http.Request) string {
 		target.Host = req.Host
 	}
 	target.RawQuery = ""
+	target.ForceQuery = false
 	target.Fragment = ""
 	target.RawFragment = ""
 	return target.String()
 }
 
 // crossOriginRedirect reports whether req is a redirect hop whose scheme or
-// host differs from the initial request's. Hosts compare literally, so
-// "host" and "host:443" differ, which fails safe.
+// host differs from the initial request's, or whose chain cannot be traced.
+// Hosts compare literally, so "host" and "host:443" differ, which fails safe.
 func crossOriginRedirect(req *http.Request) bool {
 	initial := req
-	for initial.Response != nil && initial.Response.Request != nil {
+	for initial.Response != nil {
+		if initial.Response.Request == nil {
+			return true
+		}
 		initial = initial.Response.Request
 	}
 	from, to := initial.URL, req.URL

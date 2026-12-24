@@ -82,7 +82,7 @@ func TestMiddlewareMatchesTheSchemeCaseInsensitively(t *testing.T) {
 }
 
 func TestMiddlewareRejectsCredentialFailures(t *testing.T) {
-	// A WIT failure is 400 (workload-creds §5.2 advises against 401 for it). A
+	// A WIT failure is 400 (workload-creds-02 §5.2 advises against 401 for it). A
 	// proof failure, or no credentials at all, is 401 with a WPT challenge
 	// (wpt-02 §2.1). No response carries detail.
 	tests := []struct {
@@ -217,6 +217,30 @@ func TestMiddlewareRejectsCredentialFailures(t *testing.T) {
 			assert.Equal(t, tt.stage, verr.Stage)
 		})
 	}
+}
+
+func TestMiddlewareRefusesATxnToken(t *testing.T) {
+	// wpt-02 §2 requires tth when a Txn-Token travels with the request, and the
+	// verifier refuses proofs carrying tth, so the request is refused outright.
+	f := newFixture(t)
+	var handled error
+	handler := newMiddleware(t, newVerifier(t, f.bundle), expectedAudience(t), witwpt.AuthorizeAny(),
+		withttp.WithErrorHandler(func(_ *http.Request, err error) { handled = err }),
+	)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("the handler must not run")
+	}))
+
+	request := httptest.NewRequest("GET", serverAudience+"/v2/orders", nil)
+	request.Header.Set(withttp.HeaderWIT, f.svid.Marshal())
+	request.Header.Set("Authorization", "WPT "+makeWPT(t, f.cnfKey, f.validProofClaims()))
+	request.Header.Set("Txn-Token", "txn")
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+
+	assert.Equal(t, http.StatusUnauthorized, recorder.Code)
+	var verr *witwpt.Error
+	require.ErrorAs(t, handled, &verr)
+	assert.Equal(t, witwpt.StageProof, verr.Stage)
 }
 
 func TestMiddlewareAuthorizerDenial(t *testing.T) {
