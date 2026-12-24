@@ -504,6 +504,35 @@ func TestVerifyReplayCacheFailureHasItsOwnStage(t *testing.T) {
 	assert.ErrorIs(t, err, outage)
 }
 
+func TestVerifyReplayCacheFailureAfterCancellation(t *testing.T) {
+	f := newVerifyFixture(t)
+	verifier := mustNewVerifier(t, f.bundle, witwpt.WithReplayCache(ctxCache{}))
+
+	verify := func(ctx context.Context) error {
+		proof := makeWPT(t, f.cnfKey, jose.ES256, "wpt+jwt", f.validProofClaims())
+		_, err := verifier.Verify(ctx, f.witToken, proof, serverAudience(t))
+		return err
+	}
+
+	t.Run("canceled is not a cache outage", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		err := verify(ctx)
+		require.ErrorIs(t, err, context.Canceled)
+		var verr *witwpt.Error
+		assert.False(t, errors.As(err, &verr), "a caller giving up is not a verification stage")
+	})
+
+	t.Run("an expired deadline still is", func(t *testing.T) {
+		ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+		defer cancel()
+		err := verify(ctx)
+		var verr *witwpt.Error
+		require.ErrorAs(t, err, &verr)
+		assert.Equal(t, witwpt.StageReplayCache, verr.Stage)
+	})
+}
+
 func TestVerifyReplayCacheWrappedReplayIsAReplay(t *testing.T) {
 	f := newVerifyFixture(t)
 	proof := makeWPT(t, f.cnfKey, jose.ES256, "wpt+jwt", f.validProofClaims())
@@ -615,6 +644,13 @@ func TestVerifyRequiresAnAudienceMatcher(t *testing.T) {
 	// A caller bug, not a peer failure, so it is not counted under a Stage.
 	var verr *witwpt.Error
 	assert.False(t, errors.As(err, &verr))
+}
+
+// ctxCache fails the way a network-backed cache does once its context ends.
+type ctxCache struct{}
+
+func (ctxCache) CheckAndRecord(ctx context.Context, _ spiffeid.ID, _ string, _ time.Time) error {
+	return ctx.Err()
 }
 
 type failingCache struct{ err error }
