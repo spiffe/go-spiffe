@@ -12,6 +12,10 @@ import (
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 )
 
+// ErrInsecureTransport is the reason a request arriving without TLS is
+// rejected; see WithTrustedTransport.
+var ErrInsecureTransport = errors.New("refusing to authenticate over a non-TLS channel")
+
 // ServerOption configures the server side of WIT authentication.
 type ServerOption interface {
 	configureServer(*serverConfig)
@@ -27,41 +31,35 @@ type serverOption func(*serverConfig)
 func (fn serverOption) configureServer(c *serverConfig) { fn(c) }
 
 // WithErrorHandler registers a callback invoked with the reason a request was
-// rejected. Since the remote caller is told only that it was refused, this is
-// the only way to observe an authentication failure.
-//
-// Verification failures are *witwpt.Error and carry a Stage suitable as a metric
-// dimension; an authorization failure carries no stage.
-//
-//	withttp.WithErrorHandler(func(r *http.Request, err error) {
-//	    var verr *witwpt.Error
-//	    if errors.As(err, &verr) {
-//	        metrics.Inc("wit_auth_rejected", verr.Stage.String())
-//	    }
-//	})
+// rejected, since the caller is told only the status. Verification failures are
+// *witwpt.Error with a Stage; see Middleware for the others.
 func WithErrorHandler(handler func(r *http.Request, err error)) ServerOption {
 	return serverOption(func(c *serverConfig) {
 		c.onError = handler
 	})
 }
 
-// Middleware returns a decorator that authenticates each request's WIT-SVID and
-// proof against verifier, authorizes the peer, and places the verified
-// credential in the request context for PeerSVIDFromContext.
+// Middleware returns a decorator that verifies each request's WIT-SVID and proof,
+// authorizes the peer, and passes the verified credential to the handler through
+// the request context. It fails if verifier, audience or authorizer is nil.
 //
-// audience is a required argument because there is no safe default: accepting
-// any audience would let a service replay onward a proof it received.
-//
-// A rejected request gets an empty body and a status by cause: 400 for an
-// invalid WIT-SVID (workload-creds §5.2 advises against 401 for it), 401 with
-// a WPT challenge for an invalid proof (wpt-02 §2.1), 403 when the authorizer or
-// the channel check refuses, and 503 when the replay cache fails. Register
-// WithErrorHandler to see why a request was refused.
-//
-// A request arriving over a non-TLS channel is rejected before any token work;
-// see WithTrustedTransport.
-func Middleware(verifier *witwpt.Verifier, audience Audience, authorizer witwpt.Authorizer,
-	opts ...ServerOption) func(http.Handler) http.Handler {
+// A rejected request gets an empty body and a status by cause:
+//   - 400: invalid WIT-SVID (workload-creds §5.2 advises against 401 for it)
+//   - 401 with a WPT challenge: invalid proof, or no credentials at all (wpt-02 §2.1)
+//   - 403: authorizer refusal, or ErrInsecureTransport
+//   - 503: replay cache failure
+//   - 500: any other verification error, such as the caller canceling
+func Middleware(verifier *witwpt.Verifier, audience witwpt.AudienceMatcher,
+	authorizer witwpt.Authorizer, opts ...ServerOption) (func(http.Handler) http.Handler, error) {
+	switch {
+	case verifier == nil:
+		return nil, wrapErr(errors.New("no verifier provided"))
+	case audience == nil:
+		return nil, wrapErr(errors.New("no audience matcher provided"))
+	case authorizer == nil:
+		return nil, wrapErr(errors.New("no authorizer provided"))
+	}
+
 	config := &serverConfig{}
 	for _, opt := range opts {
 		opt.configureServer(config)
@@ -69,34 +67,78 @@ func Middleware(verifier *witwpt.Verifier, audience Audience, authorizer witwpt.
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			svid, err := authenticate(r, verifier, audience, authorizer, config)
+			svid, status, err := authenticate(r, verifier, audience, authorizer, config)
 			if err != nil {
 				if config.onError != nil {
 					config.onError(r, err)
 				}
-				reject(w, err)
+				if status == http.StatusUnauthorized {
+					w.Header().Set("WWW-Authenticate", AuthScheme)
+				}
+				w.WriteHeader(status)
 				return
 			}
 			next.ServeHTTP(w, forHandler(r, svid))
 		})
-	}
+	}, nil
 }
 
-// reject writes the detail-free response for a rejected request.
-func reject(w http.ResponseWriter, err error) {
+// authenticate returns the verified peer, or the status to reject with and why.
+func authenticate(r *http.Request, verifier *witwpt.Verifier, audience witwpt.AudienceMatcher,
+	authorizer witwpt.Authorizer, config *serverConfig) (*witsvid.SVID, int, error) {
+	// A plaintext request and one whose TLS ended upstream look the same here.
+	if r.TLS == nil && !config.trustedTransport {
+		return nil, http.StatusForbidden, wrapErr(ErrInsecureTransport)
+	}
+
+	// A caller presenting nothing is challenged, so it learns the scheme.
+	if len(r.Header.Values(HeaderWIT)) == 0 && len(r.Header.Values(headerAuthorization)) == 0 {
+		return nil, http.StatusUnauthorized, &witwpt.Error{
+			Stage: witwpt.StageWIT,
+			Err:   errors.New("no WIT-SVID or proof presented"),
+		}
+	}
+
+	// wpt-02 §2: exactly one of each. Taking only the first field line would
+	// parse a duplicated header differently than an intermediary that
+	// comma-joins it, which is how header smuggling gets in.
+	witToken, err := exactlyOne(r, HeaderWIT)
+	if err != nil {
+		return nil, http.StatusBadRequest, &witwpt.Error{Stage: witwpt.StageWIT, Err: err}
+	}
+	authorization, err := exactlyOne(r, headerAuthorization)
+	if err != nil {
+		return nil, http.StatusUnauthorized, &witwpt.Error{Stage: witwpt.StageProof, Err: err}
+	}
+	proofToken, err := wptCredential(authorization)
+	if err != nil {
+		return nil, http.StatusUnauthorized, &witwpt.Error{Stage: witwpt.StageProof, Err: err}
+	}
+
+	svid, err := verifier.Verify(r.Context(), witToken, proofToken, audience)
+	if err != nil {
+		return nil, verifyStatus(err), err
+	}
+
+	if err := authorizer(svid); err != nil {
+		return nil, http.StatusForbidden,
+			wrapErr(fmt.Errorf("peer %s is not authorized: %w", svid.ID, err))
+	}
+	return svid, 0, nil
+}
+
+func verifyStatus(err error) int {
 	var verr *witwpt.Error
 	if !errors.As(err, &verr) {
-		w.WriteHeader(http.StatusForbidden)
-		return
+		return http.StatusInternalServerError
 	}
 	switch verr.Stage {
 	case witwpt.StageWIT:
-		w.WriteHeader(http.StatusBadRequest)
+		return http.StatusBadRequest
 	case witwpt.StageReplayCache:
-		w.WriteHeader(http.StatusServiceUnavailable)
+		return http.StatusServiceUnavailable
 	default:
-		w.Header().Set("WWW-Authenticate", AuthScheme)
-		w.WriteHeader(http.StatusUnauthorized)
+		return http.StatusUnauthorized
 	}
 }
 
@@ -132,90 +174,30 @@ func wptCredential(authorization string) (string, error) {
 	return credential, nil
 }
 
-// forHandler returns the request to pass on, with the verified credential in the
-// context and the raw tokens stripped.
-//
-// The tokens are stripped because a handler that proxies onward, such as
-// httputil.ReverseProxy, would otherwise forward the credential and a
-// still-valid proof verbatim and replay it by accident.
+// forHandler returns a copy of r carrying the peer in its context and without
+// the tokens, so a handler that proxies onward cannot replay them by accident.
 func forHandler(r *http.Request, svid *witsvid.SVID) *http.Request {
-	// Clone so the caller's request is left as it was.
-	out := r.Clone(withPeerSVID(r.Context(), svid))
+	out := r.Clone(context.WithValue(r.Context(), peerSVIDKey{}, svid))
 	out.Header.Del(HeaderWIT)
 	out.Header.Del(headerAuthorization)
 	return out
 }
 
-func authenticate(r *http.Request, verifier *witwpt.Verifier, audience Audience,
-	authorizer witwpt.Authorizer, config *serverConfig) (*witsvid.SVID, error) {
-	// r.TLS == nil covers both plaintext and TLS terminated upstream, which are
-	// indistinguishable here, hence the explicit opt-out.
-	if r.TLS == nil && !config.trustedTransport {
-		return nil, wrapErr(errors.New(
-			"refusing to authenticate over a non-TLS channel; assert WithTrustedTransport " +
-				"if a secure channel is provided by other means"))
-	}
-
-	// wpt-02 §2: exactly one of each. Taking only the first field line would
-	// parse a duplicated header differently than an intermediary that
-	// comma-joins it, which is how header smuggling gets in.
-	witToken, err := exactlyOne(r, HeaderWIT)
-	if err != nil {
-		return nil, &witwpt.Error{Stage: witwpt.StageWIT, Err: err}
-	}
-	authorization, err := exactlyOne(r, headerAuthorization)
-	if err != nil {
-		return nil, &witwpt.Error{Stage: witwpt.StageProof, Err: err}
-	}
-	proofToken, err := wptCredential(authorization)
-	if err != nil {
-		return nil, &witwpt.Error{Stage: witwpt.StageProof, Err: err}
-	}
-
-	// Bind this request into witwpt's transport-neutral matcher.
-	matcher := witwpt.AudienceMatcher(func(aud string) error {
-		return audience(r, aud)
-	})
-
-	svid, err := verifier.Verify(r.Context(), witToken, proofToken, matcher)
-	if err != nil {
-		return nil, err
-	}
-
-	// Authorization is a separate step: Verify establishes who the peer is, not
-	// whether policy admits it.
-	if err := authorizer(svid); err != nil {
-		return nil, wrapErr(err)
-	}
-	return svid, nil
-}
-
-// peerSVIDKey is unexported so no other package can place a value the accessors
-// below would trust.
 type peerSVIDKey struct{}
 
-func withPeerSVID(ctx context.Context, svid *witsvid.SVID) context.Context {
-	return context.WithValue(ctx, peerSVIDKey{}, svid)
-}
-
 // PeerSVIDFromContext returns the verified WIT-SVID of the peer that made the
-// request, for a handler wrapped by Middleware. It returns an error when the
-// handler was not wrapped, rather than a zero value reading as an authenticated
-// peer.
-func PeerSVIDFromContext(ctx context.Context) (*witsvid.SVID, error) {
+// request. It returns false when the handler is not wrapped by Middleware.
+func PeerSVIDFromContext(ctx context.Context) (*witsvid.SVID, bool) {
 	svid, ok := ctx.Value(peerSVIDKey{}).(*witsvid.SVID)
-	if !ok || svid == nil {
-		return nil, wrapErr(errors.New("no verified WIT-SVID in context"))
-	}
-	return svid, nil
+	return svid, ok && svid != nil
 }
 
-// PeerIDFromContext returns the SPIFFE ID of the peer that made the request, a
-// convenience over PeerSVIDFromContext for handlers needing only the identity.
-func PeerIDFromContext(ctx context.Context) (spiffeid.ID, error) {
-	svid, err := PeerSVIDFromContext(ctx)
-	if err != nil {
-		return spiffeid.ID{}, err
+// PeerIDFromContext returns the SPIFFE ID of the peer that made the request. It
+// returns false when the handler is not wrapped by Middleware.
+func PeerIDFromContext(ctx context.Context) (spiffeid.ID, bool) {
+	svid, ok := PeerSVIDFromContext(ctx)
+	if !ok {
+		return spiffeid.ID{}, false
 	}
-	return svid.ID, nil
+	return svid.ID, true
 }

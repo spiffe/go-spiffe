@@ -38,7 +38,7 @@ func serve(t *testing.T, f *fixture, witToken, authorization string,
 	t.Helper()
 
 	var reached bool
-	handler := withttp.Middleware(
+	handler := newMiddleware(t,
 		newVerifier(t, f.bundle),
 		expectedAudience(t),
 		witwpt.AuthorizeAny(),
@@ -83,20 +83,22 @@ func TestMiddlewareMatchesTheSchemeCaseInsensitively(t *testing.T) {
 
 func TestMiddlewareRejectsCredentialFailures(t *testing.T) {
 	// A WIT failure is 400 (workload-creds §5.2 advises against 401 for it). A
-	// proof failure is 401 with a WPT challenge (wpt-02 §2.1). Neither response
-	// carries detail.
+	// proof failure, or no credentials at all, is 401 with a WPT challenge
+	// (wpt-02 §2.1). No response carries detail.
 	tests := []struct {
 		name          string
 		stage         witwpt.Stage
+		challenged    bool
 		wit           func(*testing.T, *fixture) string
 		proof         func(*testing.T, *fixture) string
 		authorization string
 	}{
 		{
-			name:  "both tokens missing",
-			stage: witwpt.StageWIT,
-			wit:   func(*testing.T, *fixture) string { return "" },
-			proof: func(*testing.T, *fixture) string { return "" },
+			name:       "both tokens missing",
+			stage:      witwpt.StageWIT,
+			challenged: true,
+			wit:        func(*testing.T, *fixture) string { return "" },
+			proof:      func(*testing.T, *fixture) string { return "" },
 		},
 		{
 			name:  "proof missing",
@@ -199,7 +201,7 @@ func TestMiddlewareRejectsCredentialFailures(t *testing.T) {
 			recorder, reached := serve(t, f, witToken, authorization,
 				withttp.WithErrorHandler(func(_ *http.Request, err error) { handled = err }))
 
-			if tt.stage == witwpt.StageWIT {
+			if tt.stage == witwpt.StageWIT && !tt.challenged {
 				assert.Equal(t, http.StatusBadRequest, recorder.Code)
 				assert.Empty(t, recorder.Header().Values("WWW-Authenticate"))
 			} else {
@@ -225,7 +227,7 @@ func TestMiddlewareAuthorizerDenial(t *testing.T) {
 	var reached bool
 	stranger := spiffeid.RequireFromString("spiffe://example.org/someone-else")
 
-	handler := withttp.Middleware(
+	handler := newMiddleware(t,
 		newVerifier(t, f.bundle),
 		expectedAudience(t),
 		witwpt.AuthorizeID(stranger),
@@ -249,13 +251,68 @@ func TestMiddlewareAuthorizerDenial(t *testing.T) {
 	assert.False(t, errors.As(handled, &verr), "an authorizer denial is not a verification stage")
 }
 
+func TestMiddlewareAuthorizerCannotChangeTheStatus(t *testing.T) {
+	f := newFixture(t)
+	proof := makeWPT(t, f.cnfKey, f.validProofClaims())
+	staged := func(*witsvid.SVID) error {
+		return &witwpt.Error{Stage: witwpt.StageReplayCache, Err: errors.New("denied")}
+	}
+
+	handler := newMiddleware(t, newVerifier(t, f.bundle), expectedAudience(t), staged)(
+		http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("handler must not run") }))
+
+	request := httptest.NewRequest("GET", serverAudience+"/v2/orders", nil)
+	request.Header.Set(withttp.HeaderWIT, f.svid.Marshal())
+	request.Header.Set("Authorization", "WPT "+proof)
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+
+	assert.Equal(t, http.StatusForbidden, recorder.Code)
+}
+
+func TestMiddlewareRejectsAReplayedProof(t *testing.T) {
+	f := newFixture(t)
+	proof := makeWPT(t, f.cnfKey, f.validProofClaims())
+	handler := newMiddleware(t,
+		newVerifier(t, f.bundle, witwpt.WithReplayCache(witwpt.NewMemoryReplayCache())),
+		expectedAudience(t), witwpt.AuthorizeAny(),
+	)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+
+	send := func() *httptest.ResponseRecorder {
+		request := httptest.NewRequest("GET", serverAudience+"/v2/orders", nil)
+		request.Header.Set(withttp.HeaderWIT, f.svid.Marshal())
+		request.Header.Set("Authorization", "WPT "+proof)
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+		return recorder
+	}
+
+	require.Equal(t, http.StatusOK, send().Code)
+	replayed := send()
+	assert.Equal(t, http.StatusUnauthorized, replayed.Code)
+	assert.Equal(t, []string{"WPT"}, replayed.Header().Values("WWW-Authenticate"))
+}
+
+func TestMiddlewareRejectsInvalidArguments(t *testing.T) {
+	f := newFixture(t)
+	verifier := newVerifier(t, f.bundle)
+	audience := expectedAudience(t)
+
+	_, err := withttp.Middleware(nil, audience, witwpt.AuthorizeAny())
+	require.EqualError(t, err, "withttp: no verifier provided")
+	_, err = withttp.Middleware(verifier, nil, witwpt.AuthorizeAny())
+	require.EqualError(t, err, "withttp: no audience matcher provided")
+	_, err = withttp.Middleware(verifier, audience, nil)
+	require.EqualError(t, err, "withttp: no authorizer provided")
+}
+
 func TestMiddlewareAnswers503WhenTheReplayCacheFails(t *testing.T) {
 	f := newFixture(t)
 	proof := makeWPT(t, f.cnfKey, f.validProofClaims())
 	verifier := newVerifier(t, f.bundle,
 		witwpt.WithReplayCache(failingCache{err: errors.New("connection refused")}))
 
-	handler := withttp.Middleware(verifier, expectedAudience(t), witwpt.AuthorizeAny())(
+	handler := newMiddleware(t, verifier, expectedAudience(t), witwpt.AuthorizeAny())(
 		http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 			t.Error("handler must not run")
 		}))
@@ -277,16 +334,16 @@ func TestMiddlewarePlacesTheCredentialInContext(t *testing.T) {
 		gotSVID *witsvid.SVID
 		gotID   spiffeid.ID
 	)
-	handler := withttp.Middleware(
+	handler := newMiddleware(t,
 		newVerifier(t, f.bundle),
 		expectedAudience(t),
 		witwpt.AuthorizeAny(),
 	)(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		var err error
-		gotSVID, err = withttp.PeerSVIDFromContext(r.Context())
-		require.NoError(t, err)
-		gotID, err = withttp.PeerIDFromContext(r.Context())
-		require.NoError(t, err)
+		var ok bool
+		gotSVID, ok = withttp.PeerSVIDFromContext(r.Context())
+		require.True(t, ok)
+		gotID, ok = withttp.PeerIDFromContext(r.Context())
+		require.True(t, ok)
 	}))
 
 	request := httptest.NewRequest("GET", serverAudience+"/v2/orders", nil)
@@ -333,7 +390,7 @@ func TestMiddlewareRequiresExactlyOneOfEachToken(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var handled error
-			handler := withttp.Middleware(
+			handler := newMiddleware(t,
 				newVerifier(t, f.bundle),
 				expectedAudience(t),
 				witwpt.AuthorizeAny(),
@@ -373,15 +430,14 @@ func TestMiddlewareStripsTheTokensBeforeTheHandler(t *testing.T) {
 
 	var gotWIT, gotProof string
 	var svidReachedHandler bool
-	handler := withttp.Middleware(
+	handler := newMiddleware(t,
 		newVerifier(t, f.bundle),
 		expectedAudience(t),
 		witwpt.AuthorizeAny(),
 	)(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		gotWIT = r.Header.Get(withttp.HeaderWIT)
 		gotProof = r.Header.Get("Authorization")
-		_, err := withttp.PeerSVIDFromContext(r.Context())
-		svidReachedHandler = err == nil
+		_, svidReachedHandler = withttp.PeerSVIDFromContext(r.Context())
 	}))
 
 	request := httptest.NewRequest("GET", serverAudience+"/v2/orders", nil)
@@ -395,13 +451,11 @@ func TestMiddlewareStripsTheTokensBeforeTheHandler(t *testing.T) {
 }
 
 func TestPeerFromContextWithoutMiddleware(t *testing.T) {
-	// A handler that was not wrapped must get an error, never a zero-value ID
-	// that would read as an authenticated peer.
-	_, err := withttp.PeerSVIDFromContext(t.Context())
-	require.Error(t, err)
+	_, ok := withttp.PeerSVIDFromContext(t.Context())
+	assert.False(t, ok)
 
-	_, err = withttp.PeerIDFromContext(t.Context())
-	require.Error(t, err)
+	_, ok = withttp.PeerIDFromContext(t.Context())
+	assert.False(t, ok)
 }
 
 func TestMiddlewareRequiresASecureChannel(t *testing.T) {
@@ -409,7 +463,7 @@ func TestMiddlewareRequiresASecureChannel(t *testing.T) {
 	proof := makeWPT(t, f.cnfKey, f.validProofClaims())
 
 	newHandler := func(opts ...withttp.ServerOption) http.Handler {
-		return withttp.Middleware(
+		return newMiddleware(t,
 			newVerifier(t, f.bundle),
 			expectedAudience(t),
 			witwpt.AuthorizeAny(),
@@ -430,9 +484,24 @@ func TestMiddlewareRequiresASecureChannel(t *testing.T) {
 	t.Run("plaintext is refused by default", func(t *testing.T) {
 		// Default-on catches the real misconfiguration: a service listening in
 		// plaintext while believing it authenticates WIT-SVIDs.
+		var handled error
 		recorder := httptest.NewRecorder()
-		newHandler().ServeHTTP(recorder, request())
+		newHandler(withttp.WithErrorHandler(func(_ *http.Request, err error) { handled = err })).
+			ServeHTTP(recorder, request())
 		assert.Equal(t, http.StatusForbidden, recorder.Code)
+		assert.ErrorIs(t, handled, withttp.ErrInsecureTransport)
+	})
+
+	t.Run("plaintext is refused before the replay cache is touched", func(t *testing.T) {
+		cache := &countingCache{}
+		handler := newMiddleware(t, newVerifier(t, f.bundle, witwpt.WithReplayCache(cache)),
+			expectedAudience(t), witwpt.AuthorizeAny(),
+		)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request())
+		assert.Equal(t, http.StatusForbidden, recorder.Code)
+		assert.Zero(t, cache.calls)
 	})
 
 	t.Run("WithTrustedTransport allows it", func(t *testing.T) {
@@ -447,23 +516,26 @@ func TestMiddlewareRequiresASecureChannel(t *testing.T) {
 func TestEndToEnd(t *testing.T) {
 	f := newFixture(t)
 
+	server := httptest.NewUnstartedServer(nil)
+	audience, err := witwpt.AcceptAudience("https://" + server.Listener.Addr().String())
+	require.NoError(t, err)
+
 	var peerID spiffeid.ID
-	handler := withttp.Middleware(
+	server.Config.Handler = newMiddleware(t,
 		newVerifier(t, f.bundle, witwpt.WithReplayCache(witwpt.NewMemoryReplayCache())),
-		withttp.UnsafeAudienceFromRequest(),
+		audience,
 		witwpt.AuthorizeMemberOf(f.id.TrustDomain()),
 	)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id, err := withttp.PeerIDFromContext(r.Context())
-		require.NoError(t, err)
+		id, ok := withttp.PeerIDFromContext(r.Context())
+		require.True(t, ok)
 		peerID = id
 		w.WriteHeader(http.StatusNoContent)
 	}))
-
-	server := httptest.NewTLSServer(handler)
+	server.StartTLS()
 	defer server.Close()
 
 	client := server.Client()
-	client.Transport = withttp.NewRoundTripper(staticSource{svid: f.svid}, client.Transport)
+	client.Transport = newRoundTripper(t, staticSource{svid: f.svid}, client.Transport)
 
 	resp, err := client.Get(server.URL + "/v2/orders")
 	require.NoError(t, err)
@@ -481,11 +553,26 @@ func TestEndToEnd(t *testing.T) {
 	assert.Equal(t, http.StatusNoContent, resp2.StatusCode)
 }
 
-func expectedAudience(t *testing.T) withttp.Audience {
+func expectedAudience(t *testing.T) witwpt.AudienceMatcher {
 	t.Helper()
-	audience, err := withttp.ExpectedAudience(serverAudience)
+	audience, err := witwpt.AcceptAudience(serverAudience)
 	require.NoError(t, err)
 	return audience
+}
+
+func newMiddleware(t *testing.T, verifier *witwpt.Verifier, audience witwpt.AudienceMatcher,
+	authorizer witwpt.Authorizer, opts ...withttp.ServerOption) func(http.Handler) http.Handler {
+	t.Helper()
+	middleware, err := withttp.Middleware(verifier, audience, authorizer, opts...)
+	require.NoError(t, err)
+	return middleware
+}
+
+type countingCache struct{ calls int }
+
+func (c *countingCache) CheckAndRecord(context.Context, spiffeid.ID, string, time.Time) error {
+	c.calls++
+	return nil
 }
 
 type failingCache struct{ err error }
@@ -494,7 +581,8 @@ func (c failingCache) CheckAndRecord(context.Context, spiffeid.ID, string, time.
 	return c.err
 }
 
-func newVerifier(t *testing.T, bundles witbundle.Source, opts ...witwpt.VerifyOption) *witwpt.Verifier {
+func newVerifier(t *testing.T, bundles witbundle.Source,
+	opts ...witwpt.VerifyOption) *witwpt.Verifier {
 	t.Helper()
 	verifier, err := witwpt.NewVerifier(bundles, opts...)
 	require.NoError(t, err)

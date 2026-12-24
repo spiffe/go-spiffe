@@ -26,7 +26,7 @@ func main() {
 }
 
 func run(ctx context.Context) error {
-	// Time out the example after 30 seconds. This prevents the example from hanging if the workloads are not properly registered with SPIRE.
+	// Time out the example after 30 seconds, in case no Workload API serves a WIT-SVID.
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
@@ -57,9 +57,11 @@ func run(ctx context.Context) error {
 
 	// Wrap the transport. From here on every request carries the WIT-SVID and a
 	// freshly minted proof of possession; nothing below deals with either.
-	client := &http.Client{
-		Transport: withttp.NewRoundTripper(witSource, transport),
+	roundTripper, err := withttp.NewRoundTripper(witSource, transport)
+	if err != nil {
+		return fmt.Errorf("unable to create round tripper: %w", err)
 	}
+	client := &http.Client{Transport: roundTripper}
 
 	req, err := http.NewRequestWithContext(ctx, "GET", serverURL, nil)
 	if err != nil {

@@ -21,7 +21,10 @@ func AuthorizeID(allowed spiffeid.ID) Authorizer {
 	return AdaptMatcher(spiffeid.MatchID(allowed))
 }
 
-// AuthorizeIDPrefix allows any SPIFFE ID with the given prefix.
+// AuthorizeIDPrefix allows any SPIFFE ID with the given ID prefix. A matching
+// ID must be in the same trust domain and have either the same path as the
+// prefix or a path with the prefix on a segment boundary. If the prefix has no
+// path, no ID is authorized.
 func AuthorizeIDPrefix(prefix spiffeid.ID) Authorizer {
 	return AdaptMatcher(spiffeid.MatchIDPrefix(prefix))
 }

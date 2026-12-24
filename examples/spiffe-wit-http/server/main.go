@@ -27,7 +27,7 @@ func main() {
 }
 
 func run(ctx context.Context) error {
-	// Time out the example after 30 seconds. This prevents the example from hanging if the workloads are not properly registered with SPIRE.
+	// Time out the example after 30 seconds, in case no Workload API serves a WIT-SVID.
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
@@ -61,7 +61,7 @@ func run(ctx context.Context) error {
 
 	clientID := spiffeid.RequireFromString("spiffe://example.org/client")
 
-	audience, err := withttp.ExpectedAudience(serverURI)
+	audience, err := witwpt.AcceptAudience(serverURI)
 	if err != nil {
 		return fmt.Errorf("invalid audience: %w", err)
 	}
@@ -69,7 +69,7 @@ func run(ctx context.Context) error {
 	// Wrap the handler. By the time it runs, the peer's credential has been
 	// validated, its possession of the confirmation key proven, and its identity
 	// authorized.
-	handler := withttp.Middleware(
+	middleware, err := withttp.Middleware(
 		verifier,
 		audience,
 		witwpt.AuthorizeID(clientID),
@@ -77,7 +77,11 @@ func run(ctx context.Context) error {
 			//nolint:gosec // G706: example code; log sanitization out of scope
 			log.Printf("rejected %s %s: %v", r.Method, r.URL.Path, err)
 		}),
-	)(http.HandlerFunc(index))
+	)
+	if err != nil {
+		return fmt.Errorf("unable to create middleware: %w", err)
+	}
+	handler := middleware(http.HandlerFunc(index))
 
 	server := &http.Server{
 		Addr:              serverAddress,
@@ -94,8 +98,8 @@ func run(ctx context.Context) error {
 }
 
 func index(w http.ResponseWriter, r *http.Request) {
-	id, err := withttp.PeerIDFromContext(r.Context())
-	if err != nil {
+	id, ok := withttp.PeerIDFromContext(r.Context())
+	if !ok {
 		// Unreachable behind the middleware, which rejects before the handler runs.
 		http.Error(w, "no authenticated peer", http.StatusInternalServerError)
 		return

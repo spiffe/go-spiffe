@@ -1,6 +1,7 @@
 package withttp_test
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
+	"github.com/spiffe/go-spiffe/v2/exp/svid/witsvid"
 	"github.com/spiffe/go-spiffe/v2/exp/withttp"
 	"github.com/spiffe/go-spiffe/v2/exp/witwpt"
 	"github.com/stretchr/testify/assert"
@@ -17,7 +19,7 @@ import (
 func TestRoundTripperAttachesBothTokens(t *testing.T) {
 	f := newFixture(t)
 	base := &capturingTransport{}
-	rt := withttp.NewRoundTripper(staticSource{svid: f.svid}, base)
+	rt := newRoundTripper(t, staticSource{svid: f.svid}, base)
 
 	request := httptest.NewRequest("GET", "https://server.example.org/v2/orders?page=2", nil)
 	resp, err := rt.RoundTrip(request)
@@ -82,7 +84,7 @@ func TestRoundTripperRefusesOtherAuthorizationCredentials(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			base := &capturingTransport{}
-			rt := withttp.NewRoundTripper(staticSource{svid: f.svid}, base)
+			rt := newRoundTripper(t, staticSource{svid: f.svid}, base)
 
 			resp, err := rt.RoundTrip(tt.request()) //nolint:bodyclose // no response on the error path
 
@@ -97,7 +99,7 @@ func TestRoundTripperDoesNotMutateTheCallersRequest(t *testing.T) {
 	// http.RoundTripper's contract forbids modifying the request it is given.
 	f := newFixture(t)
 	base := &capturingTransport{}
-	rt := withttp.NewRoundTripper(staticSource{svid: f.svid}, base)
+	rt := newRoundTripper(t, staticSource{svid: f.svid}, base)
 
 	request := httptest.NewRequest("GET", "https://server.example.org/v2/orders", nil)
 	resp, err := rt.RoundTrip(request)
@@ -113,7 +115,7 @@ func TestRoundTripperDoesNotMutateTheCallersRequest(t *testing.T) {
 func TestRoundTripperMintsAFreshProofPerRequest(t *testing.T) {
 	f := newFixture(t)
 	base := &capturingTransport{}
-	rt := withttp.NewRoundTripper(staticSource{svid: f.svid}, base)
+	rt := newRoundTripper(t, staticSource{svid: f.svid}, base)
 
 	proofs := make(map[string]struct{})
 	for range 5 {
@@ -133,7 +135,7 @@ func TestRoundTripperRequiresASecureChannel(t *testing.T) {
 		// workload-creds §9.5 and wpt-02 §3.1.1 both require a server-authenticated
 		// TLS connection.
 		base := &capturingTransport{}
-		rt := withttp.NewRoundTripper(staticSource{svid: f.svid}, base)
+		rt := newRoundTripper(t, staticSource{svid: f.svid}, base)
 
 		request := httptest.NewRequest("GET", "http://server.example.org/v2/orders", nil)
 		resp, err := rt.RoundTrip(request) //nolint:bodyclose // no response on the error path
@@ -145,7 +147,7 @@ func TestRoundTripperRequiresASecureChannel(t *testing.T) {
 
 	t.Run("WithTrustedTransport allows a plaintext hop", func(t *testing.T) {
 		base := &capturingTransport{}
-		rt := withttp.NewRoundTripper(staticSource{svid: f.svid}, base,
+		rt := newRoundTripper(t, staticSource{svid: f.svid}, base,
 			withttp.WithTrustedTransport())
 
 		request := httptest.NewRequest("GET", "http://server.example.org/v2/orders", nil)
@@ -159,7 +161,7 @@ func TestRoundTripperRequiresASecureChannel(t *testing.T) {
 
 func TestRoundTripperPropagatesSourceFailure(t *testing.T) {
 	base := &capturingTransport{}
-	rt := withttp.NewRoundTripper(staticSource{err: errNoSVID}, base)
+	rt := newRoundTripper(t, staticSource{err: errNoSVID}, base)
 
 	request := httptest.NewRequest("GET", "https://server.example.org/v2/orders", nil)
 	resp, err := rt.RoundTrip(request) //nolint:bodyclose // no response on the error path
@@ -181,7 +183,7 @@ func TestRoundTripperOverRealTLS(t *testing.T) {
 	defer server.Close()
 
 	client := server.Client()
-	client.Transport = withttp.NewRoundTripper(staticSource{svid: f.svid}, client.Transport)
+	client.Transport = newRoundTripper(t, staticSource{svid: f.svid}, client.Transport)
 
 	resp, err := client.Get(server.URL)
 	require.NoError(t, err)
@@ -202,7 +204,7 @@ func TestRoundTripperNilBaseUsesDefaultTransport(t *testing.T) {
 	defer server.Close()
 
 	// Plaintext, so the trusted-transport assertion is required here.
-	rt := withttp.NewRoundTripper(staticSource{svid: f.svid}, nil, withttp.WithTrustedTransport())
+	rt := newRoundTripper(t, staticSource{svid: f.svid}, nil, withttp.WithTrustedTransport())
 
 	request, err := http.NewRequestWithContext(t.Context(), "GET", server.URL, nil)
 	require.NoError(t, err)
@@ -214,6 +216,161 @@ func TestRoundTripperNilBaseUsesDefaultTransport(t *testing.T) {
 	assert.Equal(t, f.svid.Marshal(), gotWIT)
 }
 
+func TestRoundTripperUsesTheRequestHostForTheAudience(t *testing.T) {
+	// A client dialing an address but naming a virtual host must mint for the
+	// authority the server sees.
+	f := newFixture(t)
+	base := &capturingTransport{}
+	rt := newRoundTripper(t, staticSource{svid: f.svid}, base)
+
+	request := httptest.NewRequest("GET", "https://192.0.2.10:8443/v2/orders", nil)
+	request.Host = "api.example.org"
+	resp, err := rt.RoundTrip(request)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+
+	claims := proofClaims(t, f, base.got)
+	assert.Equal(t, "https://api.example.org/v2/orders", claims["aud"])
+}
+
+func TestRoundTripperClosesTheBodyWhenItFails(t *testing.T) {
+	f := newFixture(t)
+	noKey := *f.svid
+	noKey.PrivateKey = nil
+
+	tests := []struct {
+		name   string
+		source witsvid.Source
+		url    string
+	}{
+		{"plaintext", staticSource{svid: f.svid}, "http://server.example.org/"},
+		{"source failure", staticSource{err: errNoSVID}, "https://server.example.org/"},
+		{"mint failure", staticSource{svid: &noKey}, "https://server.example.org/"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			base := &capturingTransport{}
+			rt := newRoundTripper(t, tt.source, base)
+			body := &closeRecorder{Reader: strings.NewReader("payload")}
+
+			request := httptest.NewRequest("POST", tt.url, body)
+			resp, err := rt.RoundTrip(request) //nolint:bodyclose // no response on the error path
+
+			require.Error(t, err)
+			require.Nil(t, resp)
+			assert.True(t, body.closed, "RoundTrip must close the body on error")
+			assert.Nil(t, base.got)
+		})
+	}
+}
+
+func TestRoundTripperDoesNotFollowRedirectsToAnotherOrigin(t *testing.T) {
+	f := newFixture(t)
+
+	var otherWIT, otherAuthorization string
+	other := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/hop" {
+			// A second hop within the other origin must not count as same-origin.
+			http.Redirect(w, r, "/landing", http.StatusFound)
+			return
+		}
+		otherWIT = r.Header.Get(withttp.HeaderWIT)
+		otherAuthorization = r.Header.Get("Authorization")
+	}))
+	defer other.Close()
+
+	var sameOriginWIT string
+	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/elsewhere":
+			http.Redirect(w, r, other.URL+"/landing", http.StatusFound)
+		case "/elsewhere-twice":
+			http.Redirect(w, r, other.URL+"/hop", http.StatusFound)
+		case "/here":
+			http.Redirect(w, r, "/landing", http.StatusFound)
+		default:
+			sameOriginWIT = r.Header.Get(withttp.HeaderWIT)
+		}
+	}))
+	defer origin.Close()
+
+	// httptest servers share one certificate, so this client trusts both.
+	client := origin.Client()
+	client.Transport = newRoundTripper(t, staticSource{svid: f.svid}, client.Transport)
+
+	resp, err := client.Get(origin.URL + "/elsewhere")
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	assert.Empty(t, otherWIT, "the credential must not follow a cross-origin redirect")
+	assert.Empty(t, otherAuthorization)
+
+	resp, err = client.Get(origin.URL + "/elsewhere-twice")
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	assert.Empty(t, otherWIT, "nor a further redirect within that origin")
+	assert.Empty(t, otherAuthorization)
+
+	resp, err = client.Get(origin.URL + "/here")
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	assert.Equal(t, f.svid.Marshal(), sameOriginWIT, "a same-origin redirect stays authenticated")
+}
+
+func TestRoundTripperRejectsInvalidArguments(t *testing.T) {
+	_, err := withttp.NewRoundTripper(nil, nil)
+	require.EqualError(t, err, "withttp: no WIT-SVID source provided")
+}
+
+func TestRoundTripperAcceptsARequestWithoutHeaders(t *testing.T) {
+	f := newFixture(t)
+	base := &capturingTransport{}
+	rt := newRoundTripper(t, staticSource{svid: f.svid}, base)
+
+	request := httptest.NewRequest("GET", "https://server.example.org/", nil)
+	request.Header = nil
+	resp, err := rt.RoundTrip(request)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.NotEmpty(t, base.got.Header.Get(withttp.HeaderWIT))
+}
+
+func TestRoundTripperForwardsCloseIdleConnections(t *testing.T) {
+	f := newFixture(t)
+	base := &idleClosingTransport{}
+	rt := newRoundTripper(t, staticSource{svid: f.svid}, base)
+
+	(&http.Client{Transport: rt}).CloseIdleConnections()
+	assert.True(t, base.closed)
+}
+
+// proofClaims verifies the proof r carries under f's confirmation key and
+// returns its claims.
+func proofClaims(t *testing.T, f *fixture, r *http.Request) map[string]any {
+	t.Helper()
+	tok, err := jwt.ParseSigned(proofFrom(t, r), []jose.SignatureAlgorithm{jose.ES256})
+	require.NoError(t, err)
+	var claims map[string]any
+	require.NoError(t, tok.Claims(f.cnfKey.Public(), &claims))
+	return claims
+}
+
+type closeRecorder struct {
+	io.Reader
+	closed bool
+}
+
+func (c *closeRecorder) Close() error {
+	c.closed = true
+	return nil
+}
+
+type idleClosingTransport struct {
+	capturingTransport
+	closed bool
+}
+
+func (c *idleClosingTransport) CloseIdleConnections() { c.closed = true }
+
 // proofFrom returns the WPT carried in r's Authorization header.
 func proofFrom(t *testing.T, r *http.Request) string {
 	t.Helper()
@@ -221,4 +378,12 @@ func proofFrom(t *testing.T, r *http.Request) string {
 	require.True(t, ok, "Authorization must use the WPT scheme")
 	require.NotEmpty(t, proof)
 	return proof
+}
+
+func newRoundTripper(t *testing.T, source witsvid.Source, base http.RoundTripper,
+	opts ...withttp.ClientOption) http.RoundTripper {
+	t.Helper()
+	rt, err := withttp.NewRoundTripper(source, base, opts...)
+	require.NoError(t, err)
+	return rt
 }
