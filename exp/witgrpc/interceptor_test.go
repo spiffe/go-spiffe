@@ -252,7 +252,7 @@ func TestUnaryInterceptorAnswersUnauthenticated(t *testing.T) {
 			assert.Equal(t, codes.Unauthenticated, status.Code(err))
 
 			var verr *witwpt.Error
-			require.ErrorAs(t, <-handled, &verr, "the operator's handler must receive the reason")
+			require.ErrorAs(t, receive(t, handled), &verr, "the operator's handler must receive the reason")
 			assert.Equal(t, tt.stage, verr.Stage)
 		})
 	}
@@ -547,6 +547,103 @@ func TestPeerFromContextWithoutInterceptor(t *testing.T) {
 	assert.False(t, ok)
 }
 
+func TestInterceptorRejectsAReplayedProof(t *testing.T) {
+	f := newFixture(t)
+	interceptor := unaryInterceptor(t,
+		newVerifier(t, f.bundle, witwpt.WithReplayCache(witwpt.NewMemoryReplayCache())),
+		expectedAudience(t), witwpt.AuthorizeAny(), witgrpc.WithTrustedTransport())
+	ctx := incoming(t, f, makeWPT(t, f.cnfKey, f.validProofClaims()))
+
+	_, err := interceptor(ctx, nil, unaryInfo, okHandler)
+	require.NoError(t, err)
+	_, err = interceptor(ctx, nil, unaryInfo, okHandler)
+	assert.Equal(t, codes.Unauthenticated, status.Code(err), "a replay is not a cache outage")
+}
+
+func TestInterceptorDoesNotReportACanceledCall(t *testing.T) {
+	f := newFixture(t)
+	handled := make(chan error, 1)
+	interceptor := unaryInterceptor(t,
+		newVerifier(t, f.bundle, witwpt.WithReplayCache(ctxCache{})),
+		expectedAudience(t), witwpt.AuthorizeAny(), witgrpc.WithTrustedTransport(),
+		witgrpc.WithErrorHandler(func(_ context.Context, _ string, err error) { handled <- err }))
+
+	ctx, cancel := context.WithCancel(incoming(t, f, makeWPT(t, f.cnfKey, f.validProofClaims())))
+	cancel()
+	_, err := interceptor(ctx, nil, unaryInfo, okHandler)
+
+	assert.Equal(t, codes.Canceled, status.Code(err))
+	assert.Empty(t, handled, "a caller giving up is not a rejection")
+}
+
+func TestStreamInterceptorRejections(t *testing.T) {
+	f := newFixture(t)
+	proof := makeWPT(t, f.cnfKey, f.validProofClaims())
+	stranger := spiffeid.RequireFromString("spiffe://example.org/someone-else")
+
+	for _, tt := range []struct {
+		name       string
+		verifier   *witwpt.Verifier
+		authorizer witwpt.Authorizer
+		authInfo   credentials.AuthInfo
+		code       codes.Code
+		check      func(*testing.T, error)
+	}{
+		{
+			name:       "authorizer refusal",
+			verifier:   newVerifier(t, f.bundle),
+			authorizer: witwpt.AuthorizeID(stranger),
+			authInfo:   fakeAuthInfo{level: credentials.PrivacyAndIntegrity},
+			code:       codes.PermissionDenied,
+			check: func(t *testing.T, err error) {
+				assert.ErrorContains(t, err, "is not authorized")
+				var verr *witwpt.Error
+				assert.False(t, errors.As(err, &verr), "an authorizer refusal has no stage")
+			},
+		},
+		{
+			name:       "channel not private",
+			verifier:   newVerifier(t, f.bundle),
+			authorizer: witwpt.AuthorizeAny(),
+			authInfo:   fakeAuthInfo{level: credentials.NoSecurity},
+			code:       codes.Unauthenticated,
+			check: func(t *testing.T, err error) {
+				assert.ErrorIs(t, err, witgrpc.ErrInsecureTransport)
+			},
+		},
+		{
+			name: "replay cache failure",
+			verifier: newVerifier(t, f.bundle,
+				witwpt.WithReplayCache(failingCache{err: errors.New("connection refused")})),
+			authorizer: witwpt.AuthorizeAny(),
+			authInfo:   fakeAuthInfo{level: credentials.PrivacyAndIntegrity},
+			code:       codes.Unavailable,
+			check: func(t *testing.T, err error) {
+				var verr *witwpt.Error
+				require.ErrorAs(t, err, &verr)
+				assert.Equal(t, witwpt.StageReplayCache, verr.Stage)
+			},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			handled := make(chan error, 1)
+			interceptor := streamInterceptor(t, tt.verifier, expectedAudience(t), tt.authorizer,
+				witgrpc.WithErrorHandler(func(_ context.Context, _ string, err error) { handled <- err }))
+
+			ctx := peer.NewContext(incoming(t, f, proof), &peer.Peer{AuthInfo: tt.authInfo})
+			err := interceptor(nil, fakeStream{ctx: ctx},
+				&grpc.StreamServerInfo{FullMethod: echoService + "/BidirectionalStreamingEcho"},
+				func(any, grpc.ServerStream) error {
+					t.Error("the handler must not run")
+					return nil
+				})
+
+			assert.Equal(t, tt.code, status.Code(err))
+			tt.check(t, receive(t, handled))
+		})
+	}
+}
+
 func TestInterceptorsRejectInvalidArguments(t *testing.T) {
 	f := newFixture(t)
 	verifier := newVerifier(t, f.bundle)
@@ -639,6 +736,43 @@ func streamInterceptor(t *testing.T, verifier *witwpt.Verifier, audience witwpt.
 	interceptor, err := witgrpc.StreamServerInterceptor(verifier, audience, authorizer, opts...)
 	require.NoError(t, err)
 	return interceptor
+}
+
+// ctxCache fails the way a network-backed cache does once its context ends.
+type ctxCache struct{}
+
+func (ctxCache) CheckAndRecord(ctx context.Context, _ spiffeid.ID, _ string, _ time.Time) error {
+	return ctx.Err()
+}
+
+type fakeStream struct {
+	grpc.ServerStream
+	ctx context.Context
+}
+
+func (s fakeStream) Context() context.Context { return s.ctx }
+
+var unaryInfo = &grpc.UnaryServerInfo{FullMethod: echoService + "/UnaryEcho"}
+
+func okHandler(context.Context, any) (any, error) { return nil, nil }
+
+// incoming returns a server-side context carrying f's credential and proof.
+func incoming(t *testing.T, f *fixture, proof string) context.Context {
+	md := metadata.Pairs(witgrpc.MetadataKeyWIT, f.svid.Marshal(), "authorization", "WPT "+proof)
+	return metadata.NewIncomingContext(t.Context(), md)
+}
+
+// receive returns the error the server's handler sent, failing rather than
+// hanging if none arrives.
+func receive(t *testing.T, handled <-chan error) error {
+	t.Helper()
+	select {
+	case err := <-handled:
+		return err
+	case <-time.After(5 * time.Second):
+		t.Fatal("the error handler was not called")
+		return nil
+	}
 }
 
 type failingCache struct{ err error }

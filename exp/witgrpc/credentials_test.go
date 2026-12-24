@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
@@ -13,7 +14,9 @@ import (
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/status"
 )
 
 // grpcAudience is what grpc-go's createAudience hands to GetRequestMetadata.
@@ -91,14 +94,33 @@ func TestPerRPCCredentialsRejectsMissingAudience(t *testing.T) {
 	// grpc-go always supplies one, but a hand-rolled caller might not, and
 	// minting a proof with no audience would produce an unscoped credential.
 	_, err := creds.GetRequestMetadata(privateCall(t))
+	assert.Equal(t, codes.Internal, status.Code(err))
 	require.ErrorContains(t, err, "audience")
 }
 
-func TestPerRPCCredentialsPropagatesSourceFailure(t *testing.T) {
-	creds := newPerRPCCredentials(t, staticSource{err: errNoSVID})
+func TestPerRPCCredentialsReportFailuresAsRetryable(t *testing.T) {
+	// Without a status, grpc-go would report these as Unauthenticated or
+	// Internal, which a client does not retry.
+	f := newFixture(t)
+	expired := *f.svid
+	expired.Expiry = time.Now().Add(-time.Minute)
 
-	_, err := creds.GetRequestMetadata(privateCall(t), grpcAudience)
-	require.ErrorIs(t, err, errNoSVID)
+	for _, tt := range []struct {
+		name   string
+		source witsvid.Source
+	}{
+		{name: "source failure", source: staticSource{err: errNoSVID}},
+		{name: "expired WIT-SVID", source: staticSource{svid: &expired}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := newPerRPCCredentials(t, tt.source).GetRequestMetadata(privateCall(t), grpcAudience)
+			assert.Equal(t, codes.Unavailable, status.Code(err))
+		})
+	}
+
+	_, err := newPerRPCCredentials(t, staticSource{err: errNoSVID}).
+		GetRequestMetadata(privateCall(t), grpcAudience)
+	assert.ErrorContains(t, err, errNoSVID.Error())
 }
 
 func TestPerRPCCredentialsRequireAPrivateConnection(t *testing.T) {
@@ -115,12 +137,15 @@ func TestPerRPCCredentialsRequireAPrivateConnection(t *testing.T) {
 		{name: "no request info", ctx: t.Context()},
 		{name: "no auth info", ctx: callOver(t, nil)},
 		{name: "no reported security level", ctx: callOver(t, opaqueAuthInfo{})},
-		{name: "invalid security level", ctx: callOver(t, fakeAuthInfo{level: credentials.InvalidSecurityLevel})},
+		{
+			name: "invalid security level",
+			ctx:  callOver(t, fakeAuthInfo{level: credentials.InvalidSecurityLevel}),
+		},
 		{name: "integrity only", ctx: callOver(t, fakeAuthInfo{level: credentials.IntegrityOnly})},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := creds.GetRequestMetadata(tt.ctx, grpcAudience)
-			require.Error(t, err)
+			assert.Equal(t, codes.Unauthenticated, status.Code(err))
 		})
 	}
 	assert.Zero(t, source.calls, "no token may be fetched for a connection that is not private")
@@ -152,7 +177,8 @@ func privateCall(t *testing.T) context.Context {
 }
 
 func callOver(t *testing.T, authInfo credentials.AuthInfo) context.Context {
-	return credentials.NewContextWithRequestInfo(t.Context(), credentials.RequestInfo{AuthInfo: authInfo})
+	return credentials.NewContextWithRequestInfo(t.Context(),
+		credentials.RequestInfo{AuthInfo: authInfo})
 }
 
 type countingSource struct {

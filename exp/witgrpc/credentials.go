@@ -22,8 +22,8 @@
 // would send both values, and the server rejects the call.
 //
 // The WIT-SVID and its proof must travel over a server-authenticated TLS
-// connection (draft-ietf-wimse-workload-creds §9.5). That channel is the existing
-// X.509 machinery in spiffegrpc/grpccredentials, unchanged.
+// connection (draft-ietf-wimse-workload-creds §9.5), such as the one
+// spiffegrpc/grpccredentials provides.
 package witgrpc
 
 import (
@@ -33,7 +33,9 @@ import (
 
 	"github.com/spiffe/go-spiffe/v2/exp/svid/witsvid"
 	"github.com/spiffe/go-spiffe/v2/exp/witwpt"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/status"
 )
 
 const (
@@ -94,35 +96,36 @@ type perRPCCredentials struct {
 	config clientConfig
 }
 
-// GetRequestMetadata implements credentials.PerRPCCredentials. uri is the
-// audience grpc-go computed: "https://" + authority + service path, the target
-// URI form wpt-02 §2 asks for.
+// GetRequestMetadata implements credentials.PerRPCCredentials, minting for the
+// audience grpc-go computed. Errors are statuses: Unavailable when no proof could
+// be produced, Unauthenticated for a non-private channel.
 func (c *perRPCCredentials) GetRequestMetadata(ctx context.Context,
 	uri ...string) (map[string]string, error) {
 	if len(uri) == 0 || uri[0] == "" {
-		return nil, wrapErr(errors.New("no audience supplied for this call"))
+		return nil, status.Error(codes.Internal, "witgrpc: no audience supplied for this call")
 	}
 
-	// grpc-go's own check skips connections that report no security level, so
-	// the tokens are not even minted until this one passes.
+	// Checked before minting: grpc-go's own check passes a connection that
+	// reports no security level.
 	if !c.config.trustedTransport {
 		info, ok := credentials.RequestInfoFromContext(ctx)
 		if !ok {
-			return nil, wrapErr(errors.New("no connection information for this call"))
+			return nil, status.Error(codes.Unauthenticated,
+				"witgrpc: no connection information for this call")
 		}
 		if err := requirePrivacy(info.AuthInfo); err != nil {
-			return nil, err
+			return nil, status.Error(codes.Unauthenticated, err.Error())
 		}
 	}
 
 	svid, err := c.source.GetWITSVID()
 	if err != nil {
-		return nil, wrapErr(err)
+		return nil, status.Error(codes.Unavailable, wrapErr(err).Error())
 	}
 
 	proof, err := witwpt.Mint(svid, uri[0])
 	if err != nil {
-		return nil, wrapErr(err)
+		return nil, status.Error(codes.Unavailable, wrapErr(err).Error())
 	}
 
 	return map[string]string{
@@ -137,8 +140,8 @@ func (c *perRPCCredentials) RequireTransportSecurity() bool {
 	return !c.config.trustedTransport
 }
 
-// ErrInsecureTransport is the reason tokens are not sent or accepted over a
-// connection that does not report PrivacyAndIntegrity; see WithTrustedTransport.
+// ErrInsecureTransport is the reason, passed to the server's error handler, that
+// an RPC over a connection not reporting PrivacyAndIntegrity was rejected.
 var ErrInsecureTransport = errors.New("connection does not report privacy and integrity")
 
 // requirePrivacy rejects a connection whose AuthInfo does not report

@@ -14,7 +14,6 @@ import (
 	pb "google.golang.org/grpc/examples/helloworld/helloworld"
 )
 
-// Workload API socket path
 const socketPath = "unix:///tmp/agent.sock"
 
 func main() {
@@ -42,12 +41,10 @@ func run(ctx context.Context) error {
 	}
 	defer witSource.Close()
 
-	// Allowed SPIFFE ID
 	serverID := spiffeid.RequireFromString("spiffe://example.org/server")
 
-	// TLS authenticates the server only; the client is not authenticated at the
-	// TLS layer. Adding per-RPC credentials is what authenticates this workload,
-	// on every call including streams.
+	// Per-RPC credentials authenticate this workload on every call, including
+	// streams.
 	witCreds, err := witgrpc.NewPerRPCCredentials(witSource)
 	if err != nil {
 		return fmt.Errorf("unable to create WIT credentials: %w", err)

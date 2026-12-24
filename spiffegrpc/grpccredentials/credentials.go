@@ -129,13 +129,9 @@ func (w authInfoWrapper) PeerID() (spiffeid.ID, bool) {
 	return w.peerID, !w.peerID.IsZero()
 }
 
-// GetCommonAuthInfo forwards the wrapped AuthInfo's security level.
-//
-// This is not redundant with the embedded field: AuthInfo is an interface, so
-// embedding it promotes only AuthType, hiding GetCommonAuthInfo even though the
-// concrete credentials.TLSInfo has it. Without this method
-// credentials.CheckSecurityLevel silently passes any check against this wrapper,
-// because that helper treats "does not report a level" as acceptable.
+// GetCommonAuthInfo forwards the wrapped AuthInfo's security level, which the
+// embedded interface hides; credentials.CheckSecurityLevel passes any connection
+// that reports none.
 func (w authInfoWrapper) GetCommonAuthInfo() credentials.CommonAuthInfo {
 	if info, ok := w.AuthInfo.(interface {
 		GetCommonAuthInfo() credentials.CommonAuthInfo

@@ -41,13 +41,9 @@ func WithErrorHandler(
 	})
 }
 
-// UnaryServerInterceptor verifies each unary RPC's WIT-SVID and proof, authorizes
-// the peer, and passes the verified credential to the handler through its context.
-// It fails if verifier, audience or authorizer is nil.
-//
-// Rejections carry no detail: codes.Unauthenticated for an invalid credential,
-// proof or channel, codes.PermissionDenied for an authorizer refusal, and
-// codes.Unavailable for a replay cache failure.
+// UnaryServerInterceptor authenticates and authorizes every unary RPC, health checks
+// included, and fails if an argument is nil. Rejections are Unauthenticated,
+// PermissionDenied or Unavailable; pair it with StreamServerInterceptor.
 func UnaryServerInterceptor(verifier *witwpt.Verifier, audience witwpt.AudienceMatcher,
 	authorizer witwpt.Authorizer, opts ...ServerOption) (grpc.UnaryServerInterceptor, error) {
 	config, err := newServerConfig(verifier, audience, authorizer, opts)
@@ -108,6 +104,11 @@ func authenticate(ctx context.Context, fullMethod string, verifier *witwpt.Verif
 	config *serverConfig) (*witsvid.SVID, error) {
 	svid, err := verifyPeer(ctx, verifier, audience, config)
 	if err != nil {
+		// A caller that gave up, for instance during the replay check, is not a
+		// rejection, so it neither reaches the error handler nor reads as one.
+		if ctx.Err() != nil {
+			return nil, status.FromContextError(ctx.Err()).Err()
+		}
 		if config.onError != nil {
 			config.onError(ctx, fullMethod, err)
 		}
@@ -144,7 +145,10 @@ func verifyPeer(ctx context.Context, verifier *witwpt.Verifier,
 
 	md, ok := metadata.FromIncomingContext(ctx)
 	if !ok {
-		return nil, wrapErr(errors.New("no metadata on the incoming RPC"))
+		return nil, &witwpt.Error{
+			Stage: witwpt.StageWIT,
+			Err:   errors.New("no metadata on the incoming RPC"),
+		}
 	}
 
 	// wpt-02 §2: exactly one of each. Taking element [0] and ignoring the rest

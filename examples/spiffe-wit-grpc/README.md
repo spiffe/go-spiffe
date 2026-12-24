@@ -34,7 +34,7 @@ The **client workload** adds per-RPC credentials to its dial options:
 
 Because the proof occupies `authorization` metadata, these credentials cannot be combined with other per-RPC credentials that set it, such as OAuth: gRPC would send both values, and the server rejects the call.
 
-The proof's audience needs no computation on the client: gRPC already hands `GetRequestMetadata` an audience string of the form `https://host/service`, which is exactly the target URI form the draft asks for.
+The proof's audience needs no computation on the client: gRPC already hands `GetRequestMetadata` an audience string of the form `https://host/service`: the call's target URI up to the method name, which grpc-go leaves out.
 
 ## Verifying the credential
 The **server workload** builds a verifier once and installs both interceptors:
@@ -84,7 +84,7 @@ In a **streaming** handler, pass `stream.Context()` instead. [witgrpc.PeerSVIDFr
 | Replay cache failed | `codes.Unavailable` |
 | Verified, but the authorizer refused | `codes.PermissionDenied` |
 
-None carries detail. Like the HTTP integration, which answers an invalid proof with `401` and a refused peer with `403`, gRPC separates authentication from authorization. The split matches grpc-go's own use of `Unauthenticated` when per-RPC credentials fail its transport check. The reason goes to your error handler:
+None carries detail, and authentication failures are kept apart from authorization ones. The split matches grpc-go's own use of `Unauthenticated` when per-RPC credentials fail its transport check. A call the client abandoned keeps its context error (`Canceled` or `DeadlineExceeded`) and does not reach the error handler. The reason for a rejection goes to your error handler:
 ```go
 	witgrpc.WithErrorHandler(func(ctx context.Context, fullMethod string, err error) {
 		var verr *witwpt.Error
@@ -94,10 +94,17 @@ None carries detail. Like the HTTP integration, which answers an invalid proof w
 	})
 ```
 
+On the client, a credential that cannot be obtained or a proof that cannot be minted fails the call with `Unavailable`, which a client may retry, and a connection that is not private fails it with `Unauthenticated`.
+
+## Every method needs a credential
+Both interceptors apply to every method on the server, including the gRPC health and reflection services. A Kubernetes gRPC probe, which carries no WIT-SVID, is rejected. Serve those services from a separate `grpc.Server`, or wrap the interceptors so they skip those methods.
+
+Install both interceptors: one installed alone leaves the other kind of RPC unauthenticated.
+
 ## Streams are authenticated once, at open
 The stream interceptor verifies when the stream is created, not per message, so a long-lived stream outlives its proof's expiry. That is inherent to the WPT, which binds a request and defines no stream semantics. If you need continuing proof on a long stream, re-establish it.
 
-Note also that a rejection surfaces on the stream's **first use** rather than at construction — `client.BidirectionalStreamingEcho(ctx)` returns without error, and the first `Recv` returns `Unauthenticated`.
+Note also that a rejection surfaces on the stream's **first use** rather than at construction — opening the stream returns without error, and the first `Recv` returns `Unauthenticated`.
 
 ## Transport security
 Both drafts require the credential to travel over a server-authenticated TLS connection, and both sides enforce that. What "secure enough" means depends on how you dial:
@@ -117,7 +124,7 @@ So a workload talking to a sidecar over a **Unix socket already works** with no 
 	// server
 	witgrpc.UnaryServerInterceptor(verifier, audience, authorizer, witgrpc.WithTrustedTransport())
 ```
-`insecure.NewCredentials()` is refused by default either way, which is the misconfiguration worth catching.
+Without the option, `insecure.NewCredentials()` is refused on both sides, which is the misconfiguration worth catching.
 
 Neither side relies on grpc-go's `credentials.CheckSecurityLevel`, which passes a connection whose `AuthInfo` reports no security level. The client checks the connection before fetching or minting anything, and the server checks it before reading the tokens. Both require the `AuthInfo` to report `PrivacyAndIntegrity`, and refuse one that reports nothing.
 
