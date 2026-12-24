@@ -80,7 +80,7 @@ In a **streaming** handler, pass `stream.Context()` instead. [witgrpc.PeerSVIDFr
 | Replay cache failed | `codes.Unavailable` |
 | Verified, but the authorizer refused | `codes.PermissionDenied` |
 
-None carries detail, and authentication failures are kept apart from authorization ones. The split matches grpc-go's own use of `Unauthenticated` when per-RPC credentials fail its transport check. A call the client canceled returns `Canceled`, and one whose deadline passed returns `DeadlineExceeded`. The error handler still sees why a call was rejected, unless the rejection was the replay check failing because the client canceled. The reason for a rejection goes to your error handler:
+None carries detail, and authentication failures are kept apart from authorization ones. The split matches grpc-go's own use of `Unauthenticated` when per-RPC credentials fail its transport check. A call the client canceled returns `Canceled`, and one whose deadline passed returns `DeadlineExceeded`. The error handler still sees why a call was rejected, unless the rejection was the replay check failing because the client's own cancellation or deadline ended it. The reason for a rejection goes to your error handler:
 ```go
 	witgrpc.WithErrorHandler(func(ctx context.Context, fullMethod string, err error) {
 		var verr *witwpt.Error

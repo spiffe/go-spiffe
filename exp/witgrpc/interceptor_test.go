@@ -629,7 +629,8 @@ func TestInterceptorRefusesATxnToken(t *testing.T) {
 	assert.Equal(t, witwpt.StageProof, verr.Stage)
 }
 
-func TestInterceptorReportsAnExpiredDeadline(t *testing.T) {
+func TestInterceptorDoesNotReportAnExpiredDeadline(t *testing.T) {
+	// The caller sets the deadline, through grpc-timeout.
 	f := newFixture(t)
 	handled := make(chan error, 1)
 	interceptor := unaryInterceptor(t,
@@ -643,9 +644,7 @@ func TestInterceptorReportsAnExpiredDeadline(t *testing.T) {
 	_, err := interceptor(ctx, nil, unaryInfo, okHandler)
 
 	assert.Equal(t, codes.DeadlineExceeded, status.Code(err))
-	var verr *witwpt.Error
-	require.ErrorAs(t, receive(t, handled), &verr, "a slow cache must reach the handler")
-	assert.Equal(t, witwpt.StageReplayCache, verr.Stage)
+	assert.Empty(t, handled, "a caller's own deadline is not a rejection")
 }
 
 func TestStreamInterceptorRejections(t *testing.T) {

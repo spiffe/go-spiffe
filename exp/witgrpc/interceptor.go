@@ -99,7 +99,7 @@ func authenticate(ctx context.Context, fullMethod string, verifier *witwpt.Verif
 	}
 	// A replay check the caller abandoned is not a rejection, but a rejection
 	// followed by the caller leaving still is, so the error decides, not ctx.
-	abandoned := errors.Is(err, context.Canceled) && ctx.Err() != nil
+	abandoned := ctx.Err() != nil && errors.Is(err, ctx.Err())
 	if config.onError != nil && !abandoned {
 		config.onError(ctx, fullMethod, err)
 	}

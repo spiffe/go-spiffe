@@ -72,7 +72,7 @@ func Middleware(verifier *witwpt.Verifier, audience witwpt.AudienceMatcher,
 			svid, status, err := authenticate(r, verifier, audience, authorizer, config)
 			if err != nil {
 				// A replay check the caller abandoned is not a rejection.
-				abandoned := errors.Is(err, context.Canceled) && r.Context().Err() != nil
+				abandoned := r.Context().Err() != nil && errors.Is(err, r.Context().Err())
 				if config.onError != nil && !abandoned {
 					config.onError(r, err)
 				}
