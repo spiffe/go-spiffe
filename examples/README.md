@@ -16,4 +16,6 @@ This section contains a set of standalone examples that demonstrate different us
 
 - [HTTP over TLS with JWT SVIDs only](spiffe-jwt-using-proxy/README.md): _Authenticate client workloads to the server using JWT-SVIDs sent over TLS-encrypted HTTP connections to handle environments in which a proxy or load balancer would prevent the transmission of X.509-SVIDs over mTLS._
 
+- [HTTP over TLS with WIT-SVIDs](spiffe-wit-http/README.md): _Authenticate client workloads to the server with WIT-SVIDs and proof of possession, so the credential cannot be replayed by whoever receives it. Experimental, and needs a Workload API implementation that serves WIT-SVIDs._
+
 - [gRPC over TLS with WIT-SVIDs](spiffe-wit-grpc/README.md): _Authenticate client workloads to a gRPC server with WIT-SVIDs and proof of possession, on every call including streams. Experimental, and needs a Workload API implementation that serves WIT-SVIDs._
