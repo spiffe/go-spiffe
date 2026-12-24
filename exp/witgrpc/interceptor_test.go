@@ -576,6 +576,25 @@ func TestInterceptorDoesNotReportACanceledCall(t *testing.T) {
 	assert.Empty(t, handled, "a caller giving up is not a rejection")
 }
 
+func TestInterceptorReportsAnExpiredDeadline(t *testing.T) {
+	f := newFixture(t)
+	handled := make(chan error, 1)
+	interceptor := unaryInterceptor(t,
+		newVerifier(t, f.bundle, witwpt.WithReplayCache(ctxCache{})),
+		expectedAudience(t), witwpt.AuthorizeAny(), witgrpc.WithTrustedTransport(),
+		witgrpc.WithErrorHandler(func(_ context.Context, _ string, err error) { handled <- err }))
+
+	ctx, cancel := context.WithDeadline(incoming(t, f, makeWPT(t, f.cnfKey, f.validProofClaims())),
+		time.Now().Add(-time.Second))
+	defer cancel()
+	_, err := interceptor(ctx, nil, unaryInfo, okHandler)
+
+	assert.Equal(t, codes.DeadlineExceeded, status.Code(err))
+	var verr *witwpt.Error
+	require.ErrorAs(t, receive(t, handled), &verr, "a slow cache must reach the handler")
+	assert.Equal(t, witwpt.StageReplayCache, verr.Stage)
+}
+
 func TestStreamInterceptorRejections(t *testing.T) {
 	f := newFixture(t)
 	proof := makeWPT(t, f.cnfKey, f.validProofClaims())

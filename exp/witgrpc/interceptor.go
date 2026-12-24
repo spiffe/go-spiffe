@@ -104,13 +104,16 @@ func authenticate(ctx context.Context, fullMethod string, verifier *witwpt.Verif
 	config *serverConfig) (*witsvid.SVID, error) {
 	svid, err := verifyPeer(ctx, verifier, audience, config)
 	if err != nil {
-		// A caller that gave up, for instance during the replay check, is not a
-		// rejection, so it neither reaches the error handler nor reads as one.
-		if ctx.Err() != nil {
+		// A caller that gave up is not a rejection. An expired deadline still
+		// reaches the handler, since a slow replay cache can cause it.
+		if errors.Is(ctx.Err(), context.Canceled) {
 			return nil, status.FromContextError(ctx.Err()).Err()
 		}
 		if config.onError != nil {
 			config.onError(ctx, fullMethod, err)
+		}
+		if ctx.Err() != nil {
+			return nil, status.FromContextError(ctx.Err()).Err()
 		}
 		var verr *witwpt.Error
 		if errors.As(err, &verr) && verr.Stage == witwpt.StageReplayCache {
