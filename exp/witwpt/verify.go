@@ -110,8 +110,8 @@ func NewVerifier(bundles witbundle.Source, opts ...VerifyOption) (*Verifier, err
 }
 
 // Verify authenticates a peer from its raw WIT and WPT tokens. Verification
-// failures are *Error, whose messages should not be sent to the peer. If ctx is
-// canceled during the replay check, the error wraps context.Canceled instead.
+// failures are *Error, whose messages should not be sent to the peer. If the
+// replay cache fails once ctx is done, the error wraps ctx.Err() instead.
 func (v *Verifier) Verify(ctx context.Context, witToken, wptToken string,
 	audience AudienceMatcher) (*witsvid.SVID, error) {
 	if audience == nil {
@@ -144,10 +144,10 @@ func (v *Verifier) Verify(ctx context.Context, witToken, wptToken string,
 		switch {
 		case errors.Is(err, ErrReplayed):
 			return nil, newError(StageReplay, err)
-		case err != nil && errors.Is(ctx.Err(), context.Canceled):
-			// The caller gave up, typically a client disconnecting, so this is not
-			// a cache outage. An expired deadline still is: a slow cache causes it.
-			return nil, wrapErr(fmt.Errorf("replay check abandoned: %w", ctx.Err()))
+		case err != nil && ctx.Err() != nil:
+			// The caller's own cancellation or deadline is not a cache outage. A
+			// cache that needs its own time budget should derive it internally.
+			return nil, wrapErr(fmt.Errorf("replay check abandoned: %w: %w", ctx.Err(), err))
 		case err != nil:
 			return nil, newError(StageReplayCache, err)
 		}

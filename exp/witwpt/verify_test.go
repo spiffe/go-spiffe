@@ -519,17 +519,32 @@ func TestVerifyReplayCacheFailureAfterCancellation(t *testing.T) {
 		cancel()
 		err := verify(ctx)
 		require.ErrorIs(t, err, context.Canceled)
+		require.ErrorIs(t, err, errConnClosed, "the cache's own error is kept")
 		var verr *witwpt.Error
 		assert.False(t, errors.As(err, &verr), "a caller giving up is not a verification stage")
 	})
 
-	t.Run("an expired deadline still is", func(t *testing.T) {
+	t.Run("a replay is still a replay", func(t *testing.T) {
+		replayVerifier := mustNewVerifier(t, f.bundle,
+			witwpt.WithReplayCache(failingCache{err: witwpt.ErrReplayed}))
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		proof := makeWPT(t, f.cnfKey, jose.ES256, "wpt+jwt", f.validProofClaims())
+		_, err := replayVerifier.Verify(ctx, f.witToken, proof, serverAudience(t))
+		var verr *witwpt.Error
+		require.ErrorAs(t, err, &verr)
+		assert.Equal(t, witwpt.StageReplay, verr.Stage)
+	})
+
+	t.Run("nor is an expired deadline", func(t *testing.T) {
+		// The caller sets it, for instance through gRPC's grpc-timeout.
 		ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 		defer cancel()
 		err := verify(ctx)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.ErrorIs(t, err, errConnClosed)
 		var verr *witwpt.Error
-		require.ErrorAs(t, err, &verr)
-		assert.Equal(t, witwpt.StageReplayCache, verr.Stage)
+		assert.False(t, errors.As(err, &verr))
 	})
 }
 
@@ -646,11 +661,17 @@ func TestVerifyRequiresAnAudienceMatcher(t *testing.T) {
 	assert.False(t, errors.As(err, &verr))
 }
 
-// ctxCache fails the way a network-backed cache does once its context ends.
+var errConnClosed = errors.New("connection closed")
+
+// ctxCache fails once its context ends, with an error that does not wrap ctx.Err(),
+// as many network clients do.
 type ctxCache struct{}
 
 func (ctxCache) CheckAndRecord(ctx context.Context, _ spiffeid.ID, _ string, _ time.Time) error {
-	return ctx.Err()
+	if ctx.Err() != nil {
+		return errConnClosed
+	}
+	return nil
 }
 
 type failingCache struct{ err error }
