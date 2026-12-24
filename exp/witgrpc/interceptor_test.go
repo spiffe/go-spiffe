@@ -14,7 +14,9 @@ import (
 	"github.com/spiffe/go-spiffe/v2/exp/witgrpc"
 	"github.com/spiffe/go-spiffe/v2/exp/witwpt"
 	"github.com/spiffe/go-spiffe/v2/internal/test"
+	"github.com/spiffe/go-spiffe/v2/spiffegrpc/grpccredentials"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
+	"github.com/spiffe/go-spiffe/v2/spiffetls/tlsconfig"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -29,6 +31,9 @@ import (
 
 const serverAuthority = "https://server.example.org:50051"
 
+// echoService is the service path grpc-go puts in the audience it mints.
+const echoService = "/grpc.examples.echo.Echo"
+
 // echoServer answers with the authenticated peer's SPIFFE ID, so a test can see
 // what reached the handler.
 type echoServer struct {
@@ -36,9 +41,9 @@ type echoServer struct {
 }
 
 func (echoServer) UnaryEcho(ctx context.Context, _ *echo.EchoRequest) (*echo.EchoResponse, error) {
-	id, err := witgrpc.PeerIDFromContext(ctx)
-	if err != nil {
-		return nil, err
+	id, ok := witgrpc.PeerIDFromContext(ctx)
+	if !ok {
+		return nil, status.Error(codes.Internal, "no peer")
 	}
 	return &echo.EchoResponse{Message: id.String()}, nil
 }
@@ -47,9 +52,9 @@ func (echoServer) BidirectionalStreamingEcho(
 	stream echo.Echo_BidirectionalStreamingEchoServer) error {
 	// Reads the ID from the stream's context, which is the piece that needs the
 	// wrapped stream: grpc.ServerStream.Context() is fixed at stream creation.
-	id, err := witgrpc.PeerIDFromContext(stream.Context())
-	if err != nil {
-		return err
+	id, ok := witgrpc.PeerIDFromContext(stream.Context())
+	if !ok {
+		return status.Error(codes.Internal, "no peer")
 	}
 	for {
 		if _, err := stream.Recv(); err != nil {
@@ -81,16 +86,15 @@ func startServer(t *testing.T, f *fixture, authorizer witwpt.Authorizer,
 	t.Helper()
 
 	verifier := newVerifier(t, f.bundle)
-	audience, err := witgrpc.ExpectedAudience(serverAuthority)
-	require.NoError(t, err)
+	audience := expectedAudience(t)
 
 	// The connection is plaintext loopback, so the channel check has to be
 	// asserted away; the tokens are what is under test here.
 	opts = append(opts, witgrpc.WithTrustedTransport())
 
 	server := grpc.NewServer(
-		grpc.UnaryInterceptor(witgrpc.UnaryServerInterceptor(verifier, audience, authorizer, opts...)),
-		grpc.StreamInterceptor(witgrpc.StreamServerInterceptor(verifier, audience, authorizer, opts...)),
+		grpc.UnaryInterceptor(unaryInterceptor(t, verifier, audience, authorizer, opts...)),
+		grpc.StreamInterceptor(streamInterceptor(t, verifier, audience, authorizer, opts...)),
 	)
 	echo.RegisterEchoServer(server, echoServer{})
 
@@ -119,7 +123,7 @@ func callWith(t *testing.T, client echo.EchoClient, witToken, proof string) (str
 	if proof != "" {
 		md.Set("authorization", "WPT "+proof)
 	}
-	// :authority is what the audience would be derived from; ExpectedAudience
+	// :authority is what the audience would be derived from; the configured matcher
 	// ignores it, and the proof's aud is what matters.
 	ctx := metadata.NewOutgoingContext(t.Context(), md)
 
@@ -222,10 +226,12 @@ func TestUnaryInterceptorAnswersUnauthenticated(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFixture(t)
 
-			var handled error
+			// The callback runs on the server's goroutine, so the error crosses
+			// over a channel.
+			handled := make(chan error, 1)
 			client := startServer(t, f, witwpt.AuthorizeAny(),
 				witgrpc.WithErrorHandler(func(_ context.Context, _ string, err error) {
-					handled = err
+					handled <- err
 				}))
 
 			witToken := f.svid.Marshal()
@@ -245,9 +251,8 @@ func TestUnaryInterceptorAnswersUnauthenticated(t *testing.T) {
 			require.Error(t, err)
 			assert.Equal(t, codes.Unauthenticated, status.Code(err))
 
-			require.Error(t, handled, "the operator's handler must receive the reason")
 			var verr *witwpt.Error
-			require.ErrorAs(t, handled, &verr)
+			require.ErrorAs(t, <-handled, &verr, "the operator's handler must receive the reason")
 			assert.Equal(t, tt.stage, verr.Stage)
 		})
 	}
@@ -276,7 +281,7 @@ func TestInterceptorsRequireASecureChannel(t *testing.T) {
 	// Same setup as startServer but WITHOUT the trusted-transport assertion, so
 	// the plaintext loopback connection is refused.
 	verifier := newVerifier(t, f.bundle)
-	server := grpc.NewServer(grpc.UnaryInterceptor(witgrpc.UnaryServerInterceptor(
+	server := grpc.NewServer(grpc.UnaryInterceptor(unaryInterceptor(t,
 		verifier, expectedAudience(t), witwpt.AuthorizeAny())))
 	echo.RegisterEchoServer(server, echoServer{})
 
@@ -338,7 +343,7 @@ func TestInterceptorStripsTheTokensBeforeTheHandler(t *testing.T) {
 	f := newFixture(t)
 
 	var sawTokens bool
-	interceptor := witgrpc.UnaryServerInterceptor(newVerifier(t, f.bundle),
+	interceptor := unaryInterceptor(t, newVerifier(t, f.bundle),
 		expectedAudience(t), witwpt.AuthorizeAny(),
 		witgrpc.WithTrustedTransport())
 
@@ -353,8 +358,8 @@ func TestInterceptorStripsTheTokensBeforeTheHandler(t *testing.T) {
 			inbound, _ := metadata.FromIncomingContext(handlerCtx)
 			sawTokens = len(inbound.Get(witgrpc.MetadataKeyWIT)) > 0 ||
 				len(inbound.Get("authorization")) > 0
-			_, svidErr := witgrpc.PeerSVIDFromContext(handlerCtx)
-			require.NoError(t, svidErr, "the verified credential must still be available")
+			_, ok := witgrpc.PeerSVIDFromContext(handlerCtx)
+			require.True(t, ok, "the verified credential must still be available")
 			return nil, nil
 		})
 
@@ -366,7 +371,7 @@ func TestInterceptorAnswersUnavailableWhenTheReplayCacheFails(t *testing.T) {
 	f := newFixture(t)
 	verifier := newVerifier(t, f.bundle,
 		witwpt.WithReplayCache(failingCache{err: errors.New("connection refused")}))
-	interceptor := witgrpc.UnaryServerInterceptor(verifier, expectedAudience(t),
+	interceptor := unaryInterceptor(t, verifier, expectedAudience(t),
 		witwpt.AuthorizeAny(), witgrpc.WithTrustedTransport())
 
 	md := metadata.MD{}
@@ -455,7 +460,7 @@ func TestInterceptorRejectsAChannelThatIsNotPrivate(t *testing.T) {
 	proof := makeWPT(t, f.cnfKey, f.validProofClaims())
 
 	verifier := newVerifier(t, f.bundle)
-	interceptor := witgrpc.UnaryServerInterceptor(verifier,
+	interceptor := unaryInterceptor(t, verifier,
 		expectedAudience(t), witwpt.AuthorizeAny())
 
 	md := metadata.MD{}
@@ -496,7 +501,7 @@ func TestInterceptorAcceptsAPrivateChannel(t *testing.T) {
 	f := newFixture(t)
 	proof := makeWPT(t, f.cnfKey, f.validProofClaims())
 
-	interceptor := witgrpc.UnaryServerInterceptor(newVerifier(t, f.bundle),
+	interceptor := unaryInterceptor(t, newVerifier(t, f.bundle),
 		expectedAudience(t), witwpt.AuthorizeAny())
 
 	md := metadata.MD{}
@@ -535,40 +540,67 @@ type opaqueAuthInfo struct {
 }
 
 func TestPeerFromContextWithoutInterceptor(t *testing.T) {
-	// A handler that was not intercepted must get an error, never a zero-value ID
-	// that would read as an authenticated peer.
-	_, err := witgrpc.PeerSVIDFromContext(t.Context())
-	require.Error(t, err)
+	_, ok := witgrpc.PeerSVIDFromContext(t.Context())
+	assert.False(t, ok)
 
-	_, err = witgrpc.PeerIDFromContext(t.Context())
-	require.Error(t, err)
+	_, ok = witgrpc.PeerIDFromContext(t.Context())
+	assert.False(t, ok)
 }
 
-// TestEndToEnd is the one place the client and server halves meet.
+func TestInterceptorsRejectInvalidArguments(t *testing.T) {
+	f := newFixture(t)
+	verifier := newVerifier(t, f.bundle)
+	audience := expectedAudience(t)
+	allowAll := witwpt.AuthorizeAny()
+
+	for _, tt := range []struct {
+		name       string
+		verifier   *witwpt.Verifier
+		audience   witwpt.AudienceMatcher
+		authorizer witwpt.Authorizer
+		err        string
+	}{
+		{"nil verifier", nil, audience, allowAll, "witgrpc: no verifier provided"},
+		{"nil audience", verifier, nil, allowAll, "witgrpc: no audience matcher provided"},
+		{"nil authorizer", verifier, audience, nil, "witgrpc: no authorizer provided"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := witgrpc.UnaryServerInterceptor(tt.verifier, tt.audience, tt.authorizer)
+			require.EqualError(t, err, tt.err)
+			_, err = witgrpc.StreamServerInterceptor(tt.verifier, tt.audience, tt.authorizer)
+			require.EqualError(t, err, tt.err)
+		})
+	}
+}
+
+// TestEndToEnd is the one place the client and server halves meet: SPIFFE TLS,
+// the audience grpc-go mints, and a configured audience, with no trusted-transport
+// assertion on either side.
 func TestEndToEnd(t *testing.T) {
 	f := newFixture(t)
-
-	verifier := newVerifier(t, f.bundle,
-		witwpt.WithReplayCache(witwpt.NewMemoryReplayCache()))
-
-	server := grpc.NewServer(
-		grpc.UnaryInterceptor(witgrpc.UnaryServerInterceptor(verifier,
-			// Permissive mode, so the audience the client minted is reconstructed
-			// from the RPC rather than configured.
-			witgrpc.UnsafeAudienceFromContext(), witwpt.AuthorizeMemberOf(f.id.TrustDomain()),
-			witgrpc.WithTrustedTransport())),
-	)
-	echo.RegisterEchoServer(server, echoServer{})
+	ca := test.NewCA(t, f.id.TrustDomain())
+	serverID := spiffeid.RequireFromPath(f.id.TrustDomain(), "/server")
+	serverSVID := ca.CreateX509SVID(serverID)
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
+	audience, err := witwpt.AcceptAudience("https://" + listener.Addr().String())
+	require.NoError(t, err)
+
+	verifier := newVerifier(t, f.bundle, witwpt.WithReplayCache(witwpt.NewMemoryReplayCache()))
+	server := grpc.NewServer(
+		grpc.Creds(grpccredentials.TLSServerCredentials(serverSVID)),
+		grpc.UnaryInterceptor(unaryInterceptor(t, verifier, audience,
+			witwpt.AuthorizeMemberOf(f.id.TrustDomain()))),
+	)
+	echo.RegisterEchoServer(server, echoServer{})
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(server.Stop)
 
 	conn, err := grpc.NewClient(listener.Addr().String(),
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithPerRPCCredentials(witgrpc.NewPerRPCCredentials(
-			staticSource{svid: f.svid}, witgrpc.WithTrustedTransport())))
+		grpc.WithTransportCredentials(grpccredentials.TLSClientCredentials(ca.X509Bundle(),
+			tlsconfig.AuthorizeID(serverID))),
+		grpc.WithPerRPCCredentials(newPerRPCCredentials(t, staticSource{svid: f.svid})))
 	require.NoError(t, err)
 	t.Cleanup(func() { conn.Close() })
 
@@ -586,11 +618,27 @@ func TestEndToEnd(t *testing.T) {
 
 var _ witsvid.Source = staticSource{}
 
-func expectedAudience(t *testing.T) witgrpc.Audience {
+func expectedAudience(t *testing.T) witwpt.AudienceMatcher {
 	t.Helper()
-	audience, err := witgrpc.ExpectedAudience(serverAuthority)
+	audience, err := witwpt.AcceptAudience(serverAuthority)
 	require.NoError(t, err)
 	return audience
+}
+
+func unaryInterceptor(t *testing.T, verifier *witwpt.Verifier, audience witwpt.AudienceMatcher,
+	authorizer witwpt.Authorizer, opts ...witgrpc.ServerOption) grpc.UnaryServerInterceptor {
+	t.Helper()
+	interceptor, err := witgrpc.UnaryServerInterceptor(verifier, audience, authorizer, opts...)
+	require.NoError(t, err)
+	return interceptor
+}
+
+func streamInterceptor(t *testing.T, verifier *witwpt.Verifier, audience witwpt.AudienceMatcher,
+	authorizer witwpt.Authorizer, opts ...witgrpc.ServerOption) grpc.StreamServerInterceptor {
+	t.Helper()
+	interceptor, err := witgrpc.StreamServerInterceptor(verifier, audience, authorizer, opts...)
+	require.NoError(t, err)
+	return interceptor
 }
 
 type failingCache struct{ err error }
@@ -599,7 +647,8 @@ func (c failingCache) CheckAndRecord(context.Context, spiffeid.ID, string, time.
 	return c.err
 }
 
-func newVerifier(t *testing.T, bundles witbundle.Source, opts ...witwpt.VerifyOption) *witwpt.Verifier {
+func newVerifier(t *testing.T, bundles witbundle.Source,
+	opts ...witwpt.VerifyOption) *witwpt.Verifier {
 	t.Helper()
 	verifier, err := witwpt.NewVerifier(bundles, opts...)
 	require.NoError(t, err)

@@ -48,11 +48,15 @@ func run(ctx context.Context) error {
 	// TLS authenticates the server only; the client is not authenticated at the
 	// TLS layer. Adding per-RPC credentials is what authenticates this workload,
 	// on every call including streams.
+	witCreds, err := witgrpc.NewPerRPCCredentials(witSource)
+	if err != nil {
+		return fmt.Errorf("unable to create WIT credentials: %w", err)
+	}
 	conn, err := grpc.NewClient("dns:///localhost:50051",
 		grpc.WithTransportCredentials(
 			grpccredentials.TLSClientCredentials(source, tlsconfig.AuthorizeID(serverID)),
 		),
-		grpc.WithPerRPCCredentials(witgrpc.NewPerRPCCredentials(witSource)),
+		grpc.WithPerRPCCredentials(witCreds),
 	)
 	if err != nil {
 		return fmt.Errorf("failed to dial: %w", err)

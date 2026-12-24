@@ -19,11 +19,15 @@ Note the split: **TLS is the channel, not the credential.** The X.509-SVID machi
 ## Attaching the credential
 The **client workload** adds per-RPC credentials to its dial options:
 ```go
+	witCreds, err := witgrpc.NewPerRPCCredentials(witSource)
+	if err != nil {
+		return fmt.Errorf("unable to create WIT credentials: %w", err)
+	}
 	conn, err := grpc.NewClient("dns:///localhost:50051",
 		grpc.WithTransportCredentials(
 			grpccredentials.TLSClientCredentials(source, tlsconfig.AuthorizeID(serverID)),
 		),
-		grpc.WithPerRPCCredentials(witgrpc.NewPerRPCCredentials(witSource)),
+		grpc.WithPerRPCCredentials(witCreds),
 	)
 ```
 [witgrpc.NewPerRPCCredentials](https://pkg.go.dev/github.com/spiffe/go-spiffe/v2/exp/witgrpc#NewPerRPCCredentials) implements `credentials.PerRPCCredentials`, so gRPC applies it to **every** call, including streams, with no per-call code. A fresh proof is minted for each one.
@@ -40,33 +44,43 @@ The **server workload** builds a verifier once and installs both interceptors:
 		return fmt.Errorf("unable to create verifier: %w", err)
 	}
 
-	audience, err := witgrpc.ExpectedAudience(serverAudience)
+	audience, err := witwpt.AcceptAudience(serverAudience)
 	if err != nil {
 		return fmt.Errorf("invalid audience: %w", err)
 	}
 	authorizer := witwpt.AuthorizeID(clientID)
 
+	unary, err := witgrpc.UnaryServerInterceptor(verifier, audience, authorizer, onError)
+	if err != nil {
+		return fmt.Errorf("unable to create interceptor: %w", err)
+	}
+	stream, err := witgrpc.StreamServerInterceptor(verifier, audience, authorizer, onError)
+	if err != nil {
+		return fmt.Errorf("unable to create interceptor: %w", err)
+	}
 	server := grpc.NewServer(
 		grpc.Creds(grpccredentials.TLSServerCredentials(source)),
-		grpc.UnaryInterceptor(witgrpc.UnaryServerInterceptor(verifier, audience, authorizer, onError)),
-		grpc.StreamInterceptor(witgrpc.StreamServerInterceptor(verifier, audience, authorizer, onError)),
+		grpc.UnaryInterceptor(unary),
+		grpc.StreamInterceptor(stream),
 	)
 ```
 Where:
 - verifier holds the protocol settings. Passing the *same* verifier to both interceptors is what makes them share one replay cache.
-- [witgrpc.ExpectedAudience](https://pkg.go.dev/github.com/spiffe/go-spiffe/v2/exp/witgrpc#ExpectedAudience) is the authority clients dial, including the port. It is a **required argument** — there is no safe default, so omitting it is a compile error, and a value that is not an absolute http(s) URI is an error at startup. Normalization discards the service path, so one value covers every service and method.
-- authorizer accepts only a peer whose WIT-SVID has the expected SPIFFE ID, using the same [spiffeid.Matcher](https://pkg.go.dev/github.com/spiffe/go-spiffe/v2/spiffeid#Matcher) functions the X.509 path uses.
+- [witwpt.AcceptAudience](https://pkg.go.dev/github.com/spiffe/go-spiffe/v2/exp/witwpt#AcceptAudience) is the authority clients dial, including the port, taken from configuration rather than from `:authority` (`wpt-02` §3.1.7). There is no safe default, so the interceptors fail if it is nil, and a value that is not an absolute http(s) URI is an error at startup. Normalization discards the service path, so one value covers every service and method.
+- authorizer accepts only a peer whose WIT-SVID has the expected SPIFFE ID. Any [spiffeid.Matcher](https://pkg.go.dev/github.com/spiffe/go-spiffe/v2/spiffeid#Matcher) works through [witwpt.AdaptMatcher](https://pkg.go.dev/github.com/spiffe/go-spiffe/v2/exp/witwpt#AdaptMatcher).
+
+**What one audience covers.** A proof is accepted by every server that answers to the same scheme and authority, whatever its service path. Two servers sharing an authority, such as replicas behind one name or servers on Unix sockets (gRPC uses `localhost` as their authority), accept each other's proofs. Give servers distinct authorities when they must not, and give replicas a shared replay cache so a proof cannot be replayed to another one. [witwpt.AcceptTargetURI](https://pkg.go.dev/github.com/spiffe/go-spiffe/v2/exp/witwpt#AcceptTargetURI) also binds the service path, for a server that hosts a single service.
 
 Inside a handler, the verified peer comes from the context:
 ```go
-	id, err := witgrpc.PeerIDFromContext(ctx)
+	id, ok := witgrpc.PeerIDFromContext(ctx)
 ```
 In a **streaming** handler, pass `stream.Context()` instead. [witgrpc.PeerSVIDFromContext](https://pkg.go.dev/github.com/spiffe/go-spiffe/v2/exp/witgrpc#PeerSVIDFromContext) returns the whole credential, including issuer-supplied claims.
 
 ## Status codes
 | Situation | Code |
 |---|---|
-| Credential or proof missing, malformed, expired, or not bound | `codes.Unauthenticated` |
+| Credential or proof missing, malformed, expired, or not bound, or the channel not private (`witgrpc.ErrInsecureTransport`) | `codes.Unauthenticated` |
 | Replay cache failed | `codes.Unavailable` |
 | Verified, but the authorizer refused | `codes.PermissionDenied` |
 
@@ -75,7 +89,7 @@ None carries detail. Like the HTTP integration, which answers an invalid proof w
 	witgrpc.WithErrorHandler(func(ctx context.Context, fullMethod string, err error) {
 		var verr *witwpt.Error
 		if errors.As(err, &verr) {
-			metrics.Inc("wit_auth_rejected", verr.Stage.String())  // "wit", "proof", or "replay"
+			metrics.Inc("wit_auth_rejected", verr.Stage.String())  // "wit", "proof", "replay", or "replay_cache"
 		}
 	})
 ```
@@ -97,17 +111,15 @@ Both drafts require the credential to travel over a server-authenticated TLS con
 
 So a workload talking to a sidecar over a **Unix socket already works** with no extra configuration: grpc-go grades UDS as private. The gap is the loopback-TCP sidecar — `127.0.0.1:15001`, the common Envoy shape — which grpc-go grades as `NoSecurity`. That is what the opt-out covers, and it is needed on **both** ends:
 ```go
-	// client: makes RequireTransportSecurity() report false
+	// client
 	witgrpc.NewPerRPCCredentials(witSource, witgrpc.WithTrustedTransport())
 
-	// server: allows an RPC whose connection is not private
+	// server
 	witgrpc.UnaryServerInterceptor(verifier, audience, authorizer, witgrpc.WithTrustedTransport())
 ```
 `insecure.NewCredentials()` is refused by default either way, which is the misconfiguration worth catching.
 
-One caveat on what the client-side guard actually guarantees. Reporting `RequireTransportSecurity() == true` reliably rejects `insecure.NewCredentials()`, because that is checked at dial time. The post-handshake check is weaker: grpc-go skips it when the transport's `AuthInfo` reports `InvalidSecurityLevel` or does not implement `GetCommonAuthInfo`, so it fails open.
-
-The server-side interceptors therefore do **not** use `credentials.CheckSecurityLevel`, which inherits that fail-open behaviour. They require the peer's `AuthInfo` to report a security level *and* require it to be `PrivacyAndIntegrity`. A transport whose `AuthInfo` does not expose `GetCommonAuthInfo` is refused rather than waved through — a server cannot rely on a peer having run its own gate.
+Neither side relies on grpc-go's `credentials.CheckSecurityLevel`, which passes a connection whose `AuthInfo` reports no security level. The client checks the connection before fetching or minting anything, and the server checks it before reading the tokens. Both require the `AuthInfo` to report `PrivacyAndIntegrity`, and refuse one that reports nothing.
 
 ## Building
 To build the client workload:
@@ -123,11 +135,7 @@ go build
 ```
 
 ## Running
-**This example cannot be run end to end today.** It needs a SPIFFE Workload API implementation that serves the `FetchWITSVID` and `FetchWITBundles` RPCs, and no released implementation does yet. SPIRE does not.
-
-Rather than list steps that fail at the first one, here is what a runnable setup will require:
+This example needs a SPIFFE Workload API implementation that serves the `FetchWITSVID` and `FetchWITBundles` RPCs. Running it requires:
 - A Workload API implementation serving §7 of the [SPIFFE Workload API specification](https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE_Workload_API.md) (the WIT-SVID profile), reachable at `unix:///tmp/agent.sock`.
-- Registration entries for `spiffe://example.org/server` and `spiffe://example.org/client`, with the client entry configured to be issued a WIT-SVID.
+- Registration entries for `spiffe://example.org/server` and `spiffe://example.org/client`, **both** configured to be issued a WIT-SVID. The server only uses the bundle, but `workloadapi.NewWITSource` waits for the workload's own WIT-SVID too.
 - The trust domain `example.org`, and the trust bundle carrying a WIT authority so the server can validate the client's credential.
-
-The client and server code above is complete and compiles; only the credential source is missing.

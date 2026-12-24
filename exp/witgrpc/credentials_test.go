@@ -7,10 +7,13 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
+	"github.com/spiffe/go-spiffe/v2/exp/svid/witsvid"
 	"github.com/spiffe/go-spiffe/v2/exp/witgrpc"
 	"github.com/spiffe/go-spiffe/v2/exp/witwpt"
+	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/credentials"
 )
 
 // grpcAudience is what grpc-go's createAudience hands to GetRequestMetadata.
@@ -18,9 +21,9 @@ const grpcAudience = "https://server.example.org:50051" + echoService
 
 func TestPerRPCCredentialsCarriesBothTokens(t *testing.T) {
 	f := newFixture(t)
-	creds := witgrpc.NewPerRPCCredentials(staticSource{svid: f.svid})
+	creds := newPerRPCCredentials(t, staticSource{svid: f.svid})
 
-	md, err := creds.GetRequestMetadata(context.Background(), grpcAudience)
+	md, err := creds.GetRequestMetadata(privateCall(t), grpcAudience)
 	require.NoError(t, err)
 
 	t.Run("keys are lowercase, mirroring the HTTP header names", func(t *testing.T) {
@@ -55,11 +58,11 @@ func TestPerRPCCredentialsCarriesBothTokens(t *testing.T) {
 
 func TestPerRPCCredentialsMintsAFreshProofPerCall(t *testing.T) {
 	f := newFixture(t)
-	creds := witgrpc.NewPerRPCCredentials(staticSource{svid: f.svid})
+	creds := newPerRPCCredentials(t, staticSource{svid: f.svid})
 
 	proofs := make(map[string]struct{})
 	for range 5 {
-		md, err := creds.GetRequestMetadata(context.Background(), grpcAudience)
+		md, err := creds.GetRequestMetadata(privateCall(t), grpcAudience)
 		require.NoError(t, err)
 		proofs[proofFrom(t, md)] = struct{}{}
 	}
@@ -70,12 +73,12 @@ func TestPerRPCCredentialsRequireTransportSecurity(t *testing.T) {
 	f := newFixture(t)
 
 	t.Run("true by default", func(t *testing.T) {
-		creds := witgrpc.NewPerRPCCredentials(staticSource{svid: f.svid})
+		creds := newPerRPCCredentials(t, staticSource{svid: f.svid})
 		assert.True(t, creds.RequireTransportSecurity())
 	})
 
 	t.Run("false when the operator asserts a trusted transport", func(t *testing.T) {
-		creds := witgrpc.NewPerRPCCredentials(staticSource{svid: f.svid},
+		creds := newPerRPCCredentials(t, staticSource{svid: f.svid},
 			witgrpc.WithTrustedTransport())
 		assert.False(t, creds.RequireTransportSecurity())
 	})
@@ -83,19 +86,87 @@ func TestPerRPCCredentialsRequireTransportSecurity(t *testing.T) {
 
 func TestPerRPCCredentialsRejectsMissingAudience(t *testing.T) {
 	f := newFixture(t)
-	creds := witgrpc.NewPerRPCCredentials(staticSource{svid: f.svid})
+	creds := newPerRPCCredentials(t, staticSource{svid: f.svid})
 
 	// grpc-go always supplies one, but a hand-rolled caller might not, and
 	// minting a proof with no audience would produce an unscoped credential.
-	_, err := creds.GetRequestMetadata(context.Background())
+	_, err := creds.GetRequestMetadata(privateCall(t))
 	require.ErrorContains(t, err, "audience")
 }
 
 func TestPerRPCCredentialsPropagatesSourceFailure(t *testing.T) {
-	creds := witgrpc.NewPerRPCCredentials(staticSource{err: errNoSVID})
+	creds := newPerRPCCredentials(t, staticSource{err: errNoSVID})
 
-	_, err := creds.GetRequestMetadata(context.Background(), grpcAudience)
+	_, err := creds.GetRequestMetadata(privateCall(t), grpcAudience)
 	require.ErrorIs(t, err, errNoSVID)
+}
+
+func TestPerRPCCredentialsRequireAPrivateConnection(t *testing.T) {
+	// grpc-go's own check passes a connection that reports no security level, so
+	// the credentials check before minting anything.
+	f := newFixture(t)
+	source := &countingSource{svid: f.svid}
+	creds := newPerRPCCredentials(t, source)
+
+	for _, tt := range []struct {
+		name string
+		ctx  context.Context
+	}{
+		{name: "no request info", ctx: t.Context()},
+		{name: "no auth info", ctx: callOver(t, nil)},
+		{name: "no reported security level", ctx: callOver(t, opaqueAuthInfo{})},
+		{name: "invalid security level", ctx: callOver(t, fakeAuthInfo{level: credentials.InvalidSecurityLevel})},
+		{name: "integrity only", ctx: callOver(t, fakeAuthInfo{level: credentials.IntegrityOnly})},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := creds.GetRequestMetadata(tt.ctx, grpcAudience)
+			require.Error(t, err)
+		})
+	}
+	assert.Zero(t, source.calls, "no token may be fetched for a connection that is not private")
+
+	t.Run("WithTrustedTransport skips the check", func(t *testing.T) {
+		trusted := newPerRPCCredentials(t, staticSource{svid: f.svid}, witgrpc.WithTrustedTransport())
+		_, err := trusted.GetRequestMetadata(callOver(t, nil), grpcAudience)
+		require.NoError(t, err)
+	})
+}
+
+func TestNewPerRPCCredentialsRejectsANilSource(t *testing.T) {
+	_, err := witgrpc.NewPerRPCCredentials(nil)
+	require.EqualError(t, err, "witgrpc: no WIT-SVID source provided")
+}
+
+func newPerRPCCredentials(t *testing.T, source witsvid.Source,
+	opts ...witgrpc.ClientOption) credentials.PerRPCCredentials {
+	t.Helper()
+	creds, err := witgrpc.NewPerRPCCredentials(source, opts...)
+	require.NoError(t, err)
+	return creds
+}
+
+// privateCall returns the context grpc-go hands GetRequestMetadata on a
+// connection reporting PrivacyAndIntegrity.
+func privateCall(t *testing.T) context.Context {
+	return callOver(t, fakeAuthInfo{level: credentials.PrivacyAndIntegrity})
+}
+
+func callOver(t *testing.T, authInfo credentials.AuthInfo) context.Context {
+	return credentials.NewContextWithRequestInfo(t.Context(), credentials.RequestInfo{AuthInfo: authInfo})
+}
+
+type countingSource struct {
+	svid  *witsvid.SVID
+	calls int
+}
+
+func (s *countingSource) GetWITSVID() (*witsvid.SVID, error) {
+	s.calls++
+	return s.svid, nil
+}
+
+func (s *countingSource) GetWITSVIDForID(spiffeid.ID) (*witsvid.SVID, error) {
+	return s.GetWITSVID()
 }
 
 // proofFrom returns the WPT carried in md's authorization value.

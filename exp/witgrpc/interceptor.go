@@ -32,12 +32,8 @@ type serverOption func(*serverConfig)
 func (fn serverOption) configureServer(c *serverConfig) { fn(c) }
 
 // WithErrorHandler registers a callback invoked with the reason an RPC was
-// rejected. The status returned to the caller carries no detail, so this is the
-// only way to observe an authentication failure.
-//
-// Verification failures are *witwpt.Error and carry a Stage suitable as a metric
-// dimension. An authorization failure carries no stage, since the interceptor ran
-// the authorizer itself and already knows which step refused.
+// rejected, since the status carries no detail. Verification failures are
+// *witwpt.Error with a Stage; authorization and channel failures are not.
 func WithErrorHandler(
 	handler func(ctx context.Context, fullMethod string, err error)) ServerOption {
 	return serverOption(func(c *serverConfig) {
@@ -45,21 +41,19 @@ func WithErrorHandler(
 	})
 }
 
-// UnaryServerInterceptor authenticates each unary RPC's WIT-SVID and proof
-// against verifier, authorizes the peer, and places the verified credential in
-// the handler's context for PeerSVIDFromContext.
+// UnaryServerInterceptor verifies each unary RPC's WIT-SVID and proof, authorizes
+// the peer, and passes the verified credential to the handler through its context.
+// It fails if verifier, audience or authorizer is nil.
 //
-// audience is a required argument because there is no safe default: accepting any
-// audience would let a service replay onward a proof it received. Omitting it is a
-// compile error rather than a silent weakening.
-//
-// A missing or invalid credential is answered with codes.Unauthenticated, a
-// replay cache failure with codes.Unavailable, and a refusal by authorizer with
-// codes.PermissionDenied. No status carries detail; register WithErrorHandler
-// to see why.
-func UnaryServerInterceptor(verifier *witwpt.Verifier, audience Audience,
-	authorizer witwpt.Authorizer, opts ...ServerOption) grpc.UnaryServerInterceptor {
-	config := newServerConfig(opts)
+// Rejections carry no detail: codes.Unauthenticated for an invalid credential,
+// proof or channel, codes.PermissionDenied for an authorizer refusal, and
+// codes.Unavailable for a replay cache failure.
+func UnaryServerInterceptor(verifier *witwpt.Verifier, audience witwpt.AudienceMatcher,
+	authorizer witwpt.Authorizer, opts ...ServerOption) (grpc.UnaryServerInterceptor, error) {
+	config, err := newServerConfig(verifier, audience, authorizer, opts)
+	if err != nil {
+		return nil, err
+	}
 
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo,
 		handler grpc.UnaryHandler) (any, error) {
@@ -68,19 +62,18 @@ func UnaryServerInterceptor(verifier *witwpt.Verifier, audience Audience,
 			return nil, err
 		}
 		return handler(forHandler(ctx, svid), req)
-	}
+	}, nil
 }
 
-// StreamServerInterceptor is the streaming counterpart of
-// UnaryServerInterceptor.
-//
-// Verification runs once, when the stream opens, not per message. A long-lived
-// stream therefore outlives its proof's expiry. That is inherent to the Workload
-// Proof Token, which binds a request and defines no stream semantics; treat a
-// stream's authentication as established at open.
-func StreamServerInterceptor(verifier *witwpt.Verifier, audience Audience,
-	authorizer witwpt.Authorizer, opts ...ServerOption) grpc.StreamServerInterceptor {
-	config := newServerConfig(opts)
+// StreamServerInterceptor is the streaming counterpart of UnaryServerInterceptor.
+// It verifies once, at stream open, since a WPT binds a request and defines no
+// stream semantics: a long-lived stream outlives its proof.
+func StreamServerInterceptor(verifier *witwpt.Verifier, audience witwpt.AudienceMatcher,
+	authorizer witwpt.Authorizer, opts ...ServerOption) (grpc.StreamServerInterceptor, error) {
+	config, err := newServerConfig(verifier, audience, authorizer, opts)
+	if err != nil {
+		return nil, err
+	}
 
 	return func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo,
 		handler grpc.StreamHandler) error {
@@ -89,24 +82,31 @@ func StreamServerInterceptor(verifier *witwpt.Verifier, audience Audience,
 		if err != nil {
 			return err
 		}
-		// grpc.ServerStream.Context() is fixed at stream creation, so the
-		// credential has to be carried by a wrapper for the handler to see it.
 		return handler(srv, &wrappedStream{ServerStream: ss, ctx: forHandler(ctx, svid)})
-	}
+	}, nil
 }
 
-func newServerConfig(opts []ServerOption) *serverConfig {
+func newServerConfig(verifier *witwpt.Verifier, audience witwpt.AudienceMatcher,
+	authorizer witwpt.Authorizer, opts []ServerOption) (*serverConfig, error) {
+	switch {
+	case verifier == nil:
+		return nil, wrapErr(errors.New("no verifier provided"))
+	case audience == nil:
+		return nil, wrapErr(errors.New("no audience matcher provided"))
+	case authorizer == nil:
+		return nil, wrapErr(errors.New("no authorizer provided"))
+	}
 	config := &serverConfig{}
 	for _, opt := range opts {
 		opt.configureServer(config)
 	}
-	return config
+	return config, nil
 }
 
-// authenticate is shared by both interceptors, which are otherwise identical.
 func authenticate(ctx context.Context, fullMethod string, verifier *witwpt.Verifier,
-	audience Audience, authorizer witwpt.Authorizer, config *serverConfig) (*witsvid.SVID, error) {
-	svid, err := verifyPeer(ctx, fullMethod, verifier, audience, config)
+	audience witwpt.AudienceMatcher, authorizer witwpt.Authorizer,
+	config *serverConfig) (*witsvid.SVID, error) {
+	svid, err := verifyPeer(ctx, verifier, audience, config)
 	if err != nil {
 		if config.onError != nil {
 			config.onError(ctx, fullMethod, err)
@@ -120,24 +120,26 @@ func authenticate(ctx context.Context, fullMethod string, verifier *witwpt.Verif
 		return nil, status.Error(codes.Unauthenticated, "unauthenticated")
 	}
 
-	// Authorization is a separate step from authentication: Verify answers "who is
-	// this, provably", and policy is a different question. Running them as
-	// distinguishable steps is what makes the status split below possible.
 	if err := authorizer(svid); err != nil {
 		if config.onError != nil {
-			config.onError(ctx, fullMethod, wrapErr(err))
+			config.onError(ctx, fullMethod,
+				wrapErr(fmt.Errorf("peer %s is not authorized: %w", svid.ID, err)))
 		}
 		return nil, status.Error(codes.PermissionDenied, "permission denied")
 	}
 	return svid, nil
 }
 
-func verifyPeer(ctx context.Context, fullMethod string, verifier *witwpt.Verifier,
-	audience Audience, config *serverConfig) (*witsvid.SVID, error) {
-	// The channel is a property of the connection, not of the tokens, so it is
-	// checked here rather than in the transport-neutral core.
-	if err := requireSecureChannel(ctx, config); err != nil {
-		return nil, err
+func verifyPeer(ctx context.Context, verifier *witwpt.Verifier,
+	audience witwpt.AudienceMatcher, config *serverConfig) (*witsvid.SVID, error) {
+	if !config.trustedTransport {
+		var authInfo credentials.AuthInfo
+		if p, ok := peer.FromContext(ctx); ok {
+			authInfo = p.AuthInfo
+		}
+		if err := requirePrivacy(authInfo); err != nil {
+			return nil, err
+		}
 	}
 
 	md, ok := metadata.FromIncomingContext(ctx)
@@ -161,12 +163,7 @@ func verifyPeer(ctx context.Context, fullMethod string, verifier *witwpt.Verifie
 		return nil, &witwpt.Error{Stage: witwpt.StageProof, Err: err}
 	}
 
-	// Bind this RPC into the core's transport-neutral matcher.
-	matcher := witwpt.AudienceMatcher(func(aud string) error {
-		return audience(ctx, fullMethod, aud)
-	})
-
-	return verifier.Verify(ctx, witToken, proofToken, matcher)
+	return verifier.Verify(ctx, witToken, proofToken, audience)
 }
 
 // exactlyOne returns the single value of a metadata key, rejecting duplication.
@@ -201,15 +198,10 @@ func wptCredential(authorization string) (string, error) {
 	return credential, nil
 }
 
-// forHandler returns the context to pass on: the verified credential attached,
-// and the raw tokens removed from the incoming metadata.
-//
-// Stripping them matters because a handler that forwards incoming metadata
-// onward would otherwise carry the credential and a still-valid proof with it,
-// performing an onward replay by accident. Since a proof's audience is
-// authority-scoped, a third party sharing the authority would accept it.
+// forHandler returns ctx carrying the peer and without the tokens in its incoming
+// metadata, so a handler forwarding metadata onward cannot replay them by accident.
 func forHandler(ctx context.Context, svid *witsvid.SVID) context.Context {
-	ctx = withPeerSVID(ctx, svid)
+	ctx = context.WithValue(ctx, peerSVIDKey{}, svid)
 
 	md, ok := metadata.FromIncomingContext(ctx)
 	if !ok {
@@ -222,47 +214,6 @@ func forHandler(ctx context.Context, svid *witsvid.SVID) context.Context {
 	return metadata.NewIncomingContext(ctx, stripped)
 }
 
-// requireSecureChannel rejects an RPC that did not arrive over a connection gRPC
-// reports as private, unless the operator asserted otherwise.
-//
-// The check is on the peer's AuthInfo rather than on grpc-go's own per-RPC gate,
-// because that gate lives on the client and a server cannot rely on a peer having
-// run it.
-//
-// It deliberately does NOT use credentials.CheckSecurityLevel, which fails open:
-// that helper returns nil both when the AuthInfo reports InvalidSecurityLevel and
-// when it does not implement GetCommonAuthInfo at all. Since AuthInfo is an
-// interface, a wrapper that embeds it hides the method and would sail through --
-// so a security control built on that helper is satisfied by "some transport
-// completed a handshake", which is not the question being asked here.
-func requireSecureChannel(ctx context.Context, config *serverConfig) error {
-	if config.trustedTransport {
-		return nil
-	}
-
-	p, ok := peer.FromContext(ctx)
-	if !ok || p.AuthInfo == nil {
-		return wrapErr(errors.New("refusing to authenticate over a non-TLS channel; " +
-			"assert WithTrustedTransport if a secure channel is provided by other means"))
-	}
-
-	info, ok := p.AuthInfo.(interface {
-		GetCommonAuthInfo() credentials.CommonAuthInfo
-	})
-	if !ok {
-		return wrapErr(fmt.Errorf("transport credentials of type %T do not report a security "+
-			"level, so the channel cannot be confirmed private; assert "+
-			"WithTrustedTransport if a secure channel is provided by other means",
-			p.AuthInfo))
-	}
-	if level := info.GetCommonAuthInfo().SecurityLevel; level < credentials.PrivacyAndIntegrity {
-		return wrapErr(fmt.Errorf("refusing to authenticate over a channel with security "+
-			"level %v; assert WithTrustedTransport if a secure channel is provided by "+
-			"other means", level))
-	}
-	return nil
-}
-
 // wrappedStream carries a replacement context, since grpc.ServerStream.Context()
 // is fixed when the stream is created.
 type wrappedStream struct {
@@ -272,35 +223,22 @@ type wrappedStream struct {
 
 func (w *wrappedStream) Context() context.Context { return w.ctx }
 
-// peerSVIDKey is unexported so no other package can place a value the accessors
-// below would trust.
 type peerSVIDKey struct{}
 
-func withPeerSVID(ctx context.Context, svid *witsvid.SVID) context.Context {
-	return context.WithValue(ctx, peerSVIDKey{}, svid)
-}
-
-// PeerSVIDFromContext returns the verified WIT-SVID of the peer that made the
-// RPC, for a handler behind one of this package's interceptors.
-//
-// In a streaming handler, pass the stream's context.
-//
-// It returns an error when the RPC was not intercepted, rather than a zero value
-// that would read as an authenticated peer.
-func PeerSVIDFromContext(ctx context.Context) (*witsvid.SVID, error) {
+// PeerSVIDFromContext returns the verified WIT-SVID of the peer that made the RPC
+// (in a streaming handler, from the stream's context). It returns false when the
+// RPC was not intercepted.
+func PeerSVIDFromContext(ctx context.Context) (*witsvid.SVID, bool) {
 	svid, ok := ctx.Value(peerSVIDKey{}).(*witsvid.SVID)
-	if !ok || svid == nil {
-		return nil, wrapErr(errors.New("no verified WIT-SVID in context"))
-	}
-	return svid, nil
+	return svid, ok && svid != nil
 }
 
-// PeerIDFromContext returns the SPIFFE ID of the peer that made the RPC. It is a
-// convenience over PeerSVIDFromContext for handlers that need only the identity.
-func PeerIDFromContext(ctx context.Context) (spiffeid.ID, error) {
-	svid, err := PeerSVIDFromContext(ctx)
-	if err != nil {
-		return spiffeid.ID{}, err
+// PeerIDFromContext returns the SPIFFE ID of the peer that made the RPC. It
+// returns false when the RPC was not intercepted.
+func PeerIDFromContext(ctx context.Context) (spiffeid.ID, bool) {
+	svid, ok := PeerSVIDFromContext(ctx)
+	if !ok {
+		return spiffeid.ID{}, false
 	}
-	return svid.ID, nil
+	return svid.ID, true
 }

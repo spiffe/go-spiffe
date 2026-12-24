@@ -12,7 +12,9 @@ import (
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"github.com/spiffe/go-spiffe/v2/workloadapi"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	pb "google.golang.org/grpc/examples/helloworld/helloworld"
+	"google.golang.org/grpc/status"
 )
 
 const (
@@ -43,7 +45,8 @@ func run(ctx context.Context) error {
 	defer source.Close()
 
 	// Create a WITSource, which supplies the trust bundle used to validate
-	// incoming WIT-SVIDs.
+	// incoming WIT-SVIDs. It also waits for this workload's own WIT-SVID, so the
+	// server must be issued one too.
 	witSource, err := workloadapi.NewWITSource(ctx, clientOptions)
 	if err != nil {
 		return fmt.Errorf("unable to create WITSource: %w", err)
@@ -58,7 +61,7 @@ func run(ctx context.Context) error {
 	}
 
 	clientID := spiffeid.RequireFromString("spiffe://example.org/client")
-	audience, err := witgrpc.ExpectedAudience(serverAudience)
+	audience, err := witwpt.AcceptAudience(serverAudience)
 	if err != nil {
 		return fmt.Errorf("invalid audience: %w", err)
 	}
@@ -69,10 +72,18 @@ func run(ctx context.Context) error {
 
 	// By the time a handler runs, the peer's credential has been validated, its
 	// possession of the confirmation key proven, and its identity authorized.
+	unary, err := witgrpc.UnaryServerInterceptor(verifier, audience, authorizer, onError)
+	if err != nil {
+		return fmt.Errorf("unable to create interceptor: %w", err)
+	}
+	stream, err := witgrpc.StreamServerInterceptor(verifier, audience, authorizer, onError)
+	if err != nil {
+		return fmt.Errorf("unable to create interceptor: %w", err)
+	}
 	server := grpc.NewServer(
 		grpc.Creds(grpccredentials.TLSServerCredentials(source)),
-		grpc.UnaryInterceptor(witgrpc.UnaryServerInterceptor(verifier, audience, authorizer, onError)),
-		grpc.StreamInterceptor(witgrpc.StreamServerInterceptor(verifier, audience, authorizer, onError)),
+		grpc.UnaryInterceptor(unary),
+		grpc.StreamInterceptor(stream),
 	)
 	pb.RegisterGreeterServer(server, &greeterServer{})
 
@@ -95,10 +106,10 @@ type greeterServer struct {
 
 func (s *greeterServer) SayHello(ctx context.Context,
 	in *pb.HelloRequest) (*pb.HelloReply, error) {
-	id, err := witgrpc.PeerIDFromContext(ctx)
-	if err != nil {
+	id, ok := witgrpc.PeerIDFromContext(ctx)
+	if !ok {
 		// Unreachable behind the interceptor, which rejects before the handler runs.
-		return nil, err
+		return nil, status.Error(codes.Internal, "no authenticated peer")
 	}
 	return &pb.HelloReply{Message: fmt.Sprintf("Hello %s, from %s!", in.GetName(), id)}, nil
 }

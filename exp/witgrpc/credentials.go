@@ -29,6 +29,7 @@ package witgrpc
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/spiffe/go-spiffe/v2/exp/svid/witsvid"
 	"github.com/spiffe/go-spiffe/v2/exp/witwpt"
@@ -58,19 +59,9 @@ type clientConfig struct {
 	trustedTransport bool
 }
 
-// WithTrustedTransport asserts that the channel is secure even though gRPC does
-// not consider it so, and is required to attach tokens over a plaintext hop.
-//
-// On the client this makes RequireTransportSecurity report false, which disables
-// grpc-go's own gate. Reach for it only for a plaintext loopback hop to a sidecar
-// -- typically 127.0.0.1 with credentials/local, which grpc-go grades as
-// NoSecurity. Over a Unix socket no option is needed: credentials/local reports
-// PrivacyAndIntegrity there, so tokens attach already.
-//
-// On the server it allows an RPC whose connection is not TLS.
-//
-// This package cannot detect its misuse, so it is named for the precondition it
-// asserts rather than for the check it skips.
+// WithTrustedTransport allows sending or accepting tokens over a connection that
+// does not report PrivacyAndIntegrity, such as a loopback hop to a TLS sidecar.
+// Misuse cannot be detected. A Unix socket with credentials/local needs no option.
 func WithTrustedTransport() interface {
 	ClientOption
 	ServerOption
@@ -78,29 +69,24 @@ func WithTrustedTransport() interface {
 	return trustedTransportOption{}
 }
 
-// trustedTransportOption satisfies both option types, so one name means one
-// thing on either side of the wire.
 type trustedTransportOption struct{}
 
 func (trustedTransportOption) configureClient(c *clientConfig) { c.trustedTransport = true }
 func (trustedTransportOption) configureServer(c *serverConfig) { c.trustedTransport = true }
 
-// NewPerRPCCredentials returns credentials that attach the source's WIT-SVID and
-// a freshly minted proof to every call, unary and streaming alike.
-//
-//	conn, err := grpc.NewClient(target,
-//	    grpc.WithTransportCredentials(transportCreds),
-//	    grpc.WithPerRPCCredentials(witgrpc.NewPerRPCCredentials(witSource)))
-//
-// A proof is minted per call rather than cached: signing costs tens of
-// microseconds, and a fresh proof keeps the replay window at its floor.
+// NewPerRPCCredentials returns credentials for grpc.WithPerRPCCredentials that
+// attach the source's WIT-SVID and a freshly minted proof to every call, unary
+// and streaming alike. It fails if source is nil.
 func NewPerRPCCredentials(source witsvid.Source,
-	opts ...ClientOption) credentials.PerRPCCredentials {
+	opts ...ClientOption) (credentials.PerRPCCredentials, error) {
+	if source == nil {
+		return nil, wrapErr(errors.New("no WIT-SVID source provided"))
+	}
 	config := &clientConfig{}
 	for _, opt := range opts {
 		opt.configureClient(config)
 	}
-	return &perRPCCredentials{source: source, config: *config}
+	return &perRPCCredentials{source: source, config: *config}, nil
 }
 
 type perRPCCredentials struct {
@@ -108,18 +94,25 @@ type perRPCCredentials struct {
 	config clientConfig
 }
 
-// GetRequestMetadata implements credentials.PerRPCCredentials.
-//
-// uri is the audience grpc-go computed for this call, which needs no adjustment
-// here: its createAudience already produces
-// "https://" + host-without-default-port + service-path, which is exactly the
-// target URI form wpt-02 §2 asks for. Note it is per-service rather than
-// per-method, because grpc-go drops everything after the final "/" -- invisible
-// once a verifier normalizes.
-func (c *perRPCCredentials) GetRequestMetadata(_ context.Context,
+// GetRequestMetadata implements credentials.PerRPCCredentials. uri is the
+// audience grpc-go computed: "https://" + authority + service path, the target
+// URI form wpt-02 §2 asks for.
+func (c *perRPCCredentials) GetRequestMetadata(ctx context.Context,
 	uri ...string) (map[string]string, error) {
 	if len(uri) == 0 || uri[0] == "" {
 		return nil, wrapErr(errors.New("no audience supplied for this call"))
+	}
+
+	// grpc-go's own check skips connections that report no security level, so
+	// the tokens are not even minted until this one passes.
+	if !c.config.trustedTransport {
+		info, ok := credentials.RequestInfoFromContext(ctx)
+		if !ok {
+			return nil, wrapErr(errors.New("no connection information for this call"))
+		}
+		if err := requirePrivacy(info.AuthInfo); err != nil {
+			return nil, err
+		}
 	}
 
 	svid, err := c.source.GetWITSVID()
@@ -138,19 +131,29 @@ func (c *perRPCCredentials) GetRequestMetadata(_ context.Context,
 	}, nil
 }
 
-// RequireTransportSecurity implements credentials.PerRPCCredentials.
-//
-// Reporting true asks grpc-go to refuse to send these credentials over a
-// connection it does not consider private. That reliably rejects
-// insecure.NewCredentials(), which is checked at dial time.
-//
-// The post-handshake check is weaker, and this is a useful guard rather than a
-// guarantee: grpc-go skips it when the transport's AuthInfo reports
-// InvalidSecurityLevel or does not implement GetCommonAuthInfo. The server-side
-// interceptors in this package therefore do not delegate to that helper -- they
-// require the AuthInfo to report a level, and require it to be
-// PrivacyAndIntegrity -- because a server cannot rely on a peer having run its
-// own gate.
+// RequireTransportSecurity implements credentials.PerRPCCredentials. It makes
+// grpc-go refuse insecure.NewCredentials() at dial time.
 func (c *perRPCCredentials) RequireTransportSecurity() bool {
 	return !c.config.trustedTransport
+}
+
+// ErrInsecureTransport is the reason tokens are not sent or accepted over a
+// connection that does not report PrivacyAndIntegrity; see WithTrustedTransport.
+var ErrInsecureTransport = errors.New("connection does not report privacy and integrity")
+
+// requirePrivacy rejects a connection whose AuthInfo does not report
+// PrivacyAndIntegrity. Unlike credentials.CheckSecurityLevel, it fails closed
+// when no level is reported.
+func requirePrivacy(authInfo credentials.AuthInfo) error {
+	level := credentials.InvalidSecurityLevel
+	if info, ok := authInfo.(interface {
+		GetCommonAuthInfo() credentials.CommonAuthInfo
+	}); ok {
+		level = info.GetCommonAuthInfo().SecurityLevel
+	}
+	if level != credentials.PrivacyAndIntegrity {
+		return wrapErr(fmt.Errorf("%w (auth info %T, security level %v)", ErrInsecureTransport,
+			authInfo, level))
+	}
+	return nil
 }
