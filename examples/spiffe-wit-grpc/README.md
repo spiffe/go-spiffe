@@ -32,12 +32,12 @@ The **client workload** adds per-RPC credentials to its dial options:
 ```
 [witgrpc.NewPerRPCCredentials](https://pkg.go.dev/github.com/spiffe/go-spiffe/v2/exp/witgrpc#NewPerRPCCredentials) implements `credentials.PerRPCCredentials`, so gRPC applies it to **every** call, including streams, with no per-call code. A fresh proof is minted for each one.
 
-Because the proof occupies `authorization` metadata, these credentials cannot be combined with other per-RPC credentials that set it, such as OAuth: gRPC would send both values, and the server rejects the call.
+Because the proof occupies `authorization` metadata, these credentials cannot be combined with other per-RPC credentials that set it, such as OAuth. Set at dial time, the last one registered silently replaces the others' value. Set as a call option, both values are sent and the server rejects the call. For the same reason, a call carrying `txn-token` metadata is refused, since the proof cannot bind a transaction token.
 
 The proof's audience needs no computation on the client: gRPC already hands `GetRequestMetadata` an audience string of the form `https://host/service`: the call's target URI up to the method name, which grpc-go leaves out.
 
 ## Verifying the credential
-The **server workload** builds a verifier once and installs both interceptors:
+The **server workload** builds a verifier once and installs both interceptors from one constructor:
 ```go
 	verifier, err := witwpt.NewVerifier(witSource, witwpt.WithReplayCache(witwpt.NewMemoryReplayCache()))
 	if err != nil {
@@ -50,13 +50,9 @@ The **server workload** builds a verifier once and installs both interceptors:
 	}
 	authorizer := witwpt.AuthorizeID(clientID)
 
-	unary, err := witgrpc.UnaryServerInterceptor(verifier, audience, authorizer, onError)
+	unary, stream, err := witgrpc.ServerInterceptors(verifier, audience, authorizer, onError)
 	if err != nil {
-		return fmt.Errorf("unable to create interceptor: %w", err)
-	}
-	stream, err := witgrpc.StreamServerInterceptor(verifier, audience, authorizer, onError)
-	if err != nil {
-		return fmt.Errorf("unable to create interceptor: %w", err)
+		return fmt.Errorf("unable to create interceptors: %w", err)
 	}
 	server := grpc.NewServer(
 		grpc.Creds(grpccredentials.TLSServerCredentials(source)),
@@ -65,7 +61,7 @@ The **server workload** builds a verifier once and installs both interceptors:
 	)
 ```
 Where:
-- verifier holds the protocol settings. Passing the *same* verifier to both interceptors is what makes them share one replay cache.
+- verifier holds the protocol settings. [witwpt.WithReplayCache](https://pkg.go.dev/github.com/spiffe/go-spiffe/v2/exp/witwpt#WithReplayCache) rejects a proof whose `jti` has already been seen. It is opt-in, and without it a proof can be replayed until it expires. `NewMemoryReplayCache` protects a **single process only**: replicas need a shared store, behind [witwpt.ReplayCache](https://pkg.go.dev/github.com/spiffe/go-spiffe/v2/exp/witwpt#ReplayCache), to reject a proof replayed to another replica.
 - [witwpt.AcceptAudience](https://pkg.go.dev/github.com/spiffe/go-spiffe/v2/exp/witwpt#AcceptAudience) is the authority clients dial, including the port, taken from configuration rather than from `:authority` (`wpt-02` §3.1.7). There is no safe default, so the interceptors fail if it is nil, and a value that is not an absolute http(s) URI is an error at startup. Normalization discards the service path, so one value covers every service and method.
 - authorizer accepts only a peer whose WIT-SVID has the expected SPIFFE ID. Any [spiffeid.Matcher](https://pkg.go.dev/github.com/spiffe/go-spiffe/v2/spiffeid#Matcher) works through [witwpt.AdaptMatcher](https://pkg.go.dev/github.com/spiffe/go-spiffe/v2/exp/witwpt#AdaptMatcher).
 
@@ -80,26 +76,26 @@ In a **streaming** handler, pass `stream.Context()` instead. [witgrpc.PeerSVIDFr
 ## Status codes
 | Situation | Code |
 |---|---|
-| Credential or proof missing, malformed, expired, or not bound, or the channel not private (`witgrpc.ErrInsecureTransport`) | `codes.Unauthenticated` |
+| Credential or proof missing, malformed, expired, or not bound, `txn-token` metadata present, or the channel not private (`witgrpc.ErrInsecureTransport`) | `codes.Unauthenticated` |
 | Replay cache failed | `codes.Unavailable` |
 | Verified, but the authorizer refused | `codes.PermissionDenied` |
 
-None carries detail, and authentication failures are kept apart from authorization ones. The split matches grpc-go's own use of `Unauthenticated` when per-RPC credentials fail its transport check. A call the client canceled returns `Canceled` and does not reach the error handler. One whose deadline passed returns `DeadlineExceeded` and does reach it, since a slow replay cache can cause that. The reason for a rejection goes to your error handler:
+None carries detail, and authentication failures are kept apart from authorization ones. The split matches grpc-go's own use of `Unauthenticated` when per-RPC credentials fail its transport check. A call the client canceled returns `Canceled`, and one whose deadline passed returns `DeadlineExceeded`. The error handler still sees why a call was rejected, unless the rejection was the replay check failing because the client canceled. The reason for a rejection goes to your error handler:
 ```go
 	witgrpc.WithErrorHandler(func(ctx context.Context, fullMethod string, err error) {
 		var verr *witwpt.Error
 		if errors.As(err, &verr) {
 			metrics.Inc("wit_auth_rejected", verr.Stage.String())  // "wit", "proof", "replay", or "replay_cache"
+		} else {
+			metrics.Inc("wit_auth_rejected", "other")  // authorizer refusal or channel not private
 		}
 	})
 ```
 
-On the client, a credential that cannot be obtained or a proof that cannot be minted fails the call with `Unavailable`, which a client may retry, and a connection that is not private fails it with `Unauthenticated`.
+On the client, a credential that cannot be obtained or a proof that cannot be minted fails the call with `Unavailable`, which a client may retry, a connection that is not private fails it with `Unauthenticated`, and a call carrying `txn-token` metadata, or with no audience, fails with `Internal` before anything is minted.
 
 ## Every method needs a credential
 Both interceptors apply to every method on the server, including the gRPC health and reflection services. A Kubernetes gRPC probe, which carries no WIT-SVID, is rejected. Serve those services from a separate `grpc.Server`, or wrap the interceptors so they skip those methods.
-
-Install both interceptors: one installed alone leaves the other kind of RPC unauthenticated.
 
 ## Streams are authenticated once, at open
 The stream interceptor verifies when the stream is created, not per message, so a long-lived stream outlives its proof's expiry. That is inherent to the WPT, which binds a request and defines no stream semantics. If you need continuing proof on a long stream, re-establish it.
@@ -107,7 +103,7 @@ The stream interceptor verifies when the stream is created, not per message, so 
 Note also that a rejection surfaces on the stream's **first use** rather than at construction — opening the stream returns without error, and the first `Recv` returns `Unauthenticated`.
 
 ## Transport security
-Both drafts require the credential to travel over a server-authenticated TLS connection, and both sides enforce that. What "secure enough" means depends on how you dial:
+Both drafts require the credential to travel over a server-authenticated TLS connection. The checks here enforce only the confidentiality half: they require the connection to report `PrivacyAndIntegrity`, which a Unix socket dialed with `local.NewCredentials()` does without TLS. Authenticating the server is the client transport's job, such as `grpccredentials.TLSClientCredentials` with `tlsconfig.AuthorizeID`, as in the example. What counts as private depends on how you dial:
 
 | Client dial credential | gRPC security level | Tokens attach? |
 |---|---|---|
@@ -122,7 +118,7 @@ So a workload talking to a sidecar over a **Unix socket already works** with no 
 	witgrpc.NewPerRPCCredentials(witSource, witgrpc.WithTrustedTransport())
 
 	// server
-	witgrpc.UnaryServerInterceptor(verifier, audience, authorizer, witgrpc.WithTrustedTransport())
+	witgrpc.ServerInterceptors(verifier, audience, authorizer, witgrpc.WithTrustedTransport())
 ```
 Without the option, `insecure.NewCredentials()` is refused on both sides, which is the misconfiguration worth catching.
 
@@ -144,5 +140,5 @@ go build
 ## Running
 This example needs a SPIFFE Workload API implementation that serves the `FetchWITSVID` and `FetchWITBundles` RPCs. Running it requires:
 - A Workload API implementation serving §7 of the [SPIFFE Workload API specification](https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE_Workload_API.md) (the WIT-SVID profile), reachable at `unix:///tmp/agent.sock`.
-- Registration entries for `spiffe://example.org/server` and `spiffe://example.org/client`, **both** configured to be issued a WIT-SVID. The server only uses the bundle, but `workloadapi.NewWITSource` waits for the workload's own WIT-SVID too.
+- Registration entries for `spiffe://example.org/server` and `spiffe://example.org/client`, **both** issued an X.509-SVID and a WIT-SVID. Each side only needs some of them, but `workloadapi.NewX509Source` and `workloadapi.NewWITSource` each wait for the workload's own SVID before returning.
 - The trust domain `example.org`, and the trust bundle carrying a WIT authority so the server can validate the client's credential.

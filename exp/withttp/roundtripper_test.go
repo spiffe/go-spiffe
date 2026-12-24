@@ -33,7 +33,7 @@ func TestRoundTripperAttachesBothTokens(t *testing.T) {
 	})
 
 	t.Run("the proof travels in Authorization with the WPT scheme", func(t *testing.T) {
-		// wpt-02 §2. The WIT stays out of it: workload-creds §5.1 says it "is not
+		// wpt-02 §2. The WIT stays out of it: workload-creds-02 §5.1 says it "is not
 		// intended for use in the Authorization header".
 		assert.Len(t, base.got.Header.Values("Authorization"), 1)
 		assert.True(t, strings.HasPrefix(base.got.Header.Get("Authorization"), "WPT "))
@@ -132,7 +132,7 @@ func TestRoundTripperRequiresASecureChannel(t *testing.T) {
 	f := newFixture(t)
 
 	t.Run("plaintext is refused and nothing is sent", func(t *testing.T) {
-		// workload-creds §9.5 and wpt-02 §3.1.1 both require a server-authenticated
+		// workload-creds-02 §9.5 and wpt-02 §3.1.1 both require a server-authenticated
 		// TLS connection.
 		base := &capturingTransport{}
 		rt := newRoundTripper(t, staticSource{svid: f.svid}, base)

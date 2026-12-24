@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
 
@@ -155,6 +156,17 @@ func TestPerRPCCredentialsRequireAPrivateConnection(t *testing.T) {
 		_, err := trusted.GetRequestMetadata(callOver(t, nil), grpcAudience)
 		require.NoError(t, err)
 	})
+}
+
+func TestPerRPCCredentialsRefuseATxnToken(t *testing.T) {
+	f := newFixture(t)
+	source := &countingSource{svid: f.svid}
+	creds := newPerRPCCredentials(t, source)
+
+	ctx := metadata.AppendToOutgoingContext(privateCall(t), "txn-token", "txn")
+	_, err := creds.GetRequestMetadata(ctx, grpcAudience)
+	require.ErrorContains(t, err, "Txn-Token")
+	assert.Zero(t, source.calls, "nothing is minted")
 }
 
 func TestNewPerRPCCredentialsRejectsANilSource(t *testing.T) {

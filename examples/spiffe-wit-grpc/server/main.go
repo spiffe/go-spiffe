@@ -72,13 +72,9 @@ func run(ctx context.Context) error {
 
 	// By the time a handler runs, the peer's credential has been validated, its
 	// possession of the confirmation key proven, and its identity authorized.
-	unary, err := witgrpc.UnaryServerInterceptor(verifier, audience, authorizer, onError)
+	unary, stream, err := witgrpc.ServerInterceptors(verifier, audience, authorizer, onError)
 	if err != nil {
-		return fmt.Errorf("unable to create interceptor: %w", err)
-	}
-	stream, err := witgrpc.StreamServerInterceptor(verifier, audience, authorizer, onError)
-	if err != nil {
-		return fmt.Errorf("unable to create interceptor: %w", err)
+		return fmt.Errorf("unable to create interceptors: %w", err)
 	}
 	server := grpc.NewServer(
 		grpc.Creds(grpccredentials.TLSServerCredentials(source)),

@@ -576,6 +576,59 @@ func TestInterceptorDoesNotReportACanceledCall(t *testing.T) {
 	assert.Empty(t, handled, "a caller giving up is not a rejection")
 }
 
+func TestInterceptorReportsARefusalTheCallerThenCanceled(t *testing.T) {
+	// Canceling must not hide a genuine rejection from the operator.
+	f := newFixture(t)
+	handled := make(chan error, 1)
+	stranger := spiffeid.RequireFromString("spiffe://example.org/someone-else")
+	interceptor := unaryInterceptor(t, newVerifier(t, f.bundle), expectedAudience(t),
+		witwpt.AuthorizeID(stranger), witgrpc.WithTrustedTransport(),
+		witgrpc.WithErrorHandler(func(_ context.Context, _ string, err error) { handled <- err }))
+
+	ctx, cancel := context.WithCancel(incoming(t, f, makeWPT(t, f.cnfKey, f.validProofClaims())))
+	cancel()
+	_, err := interceptor(ctx, nil, unaryInfo, okHandler)
+
+	assert.Equal(t, codes.Canceled, status.Code(err))
+	assert.ErrorContains(t, receive(t, handled), "is not authorized")
+}
+
+func TestInterceptorReportsACacheCanceledByItself(t *testing.T) {
+	// A cache whose own context ends, while the client waits, is an outage.
+	f := newFixture(t)
+	handled := make(chan error, 1)
+	interceptor := unaryInterceptor(t,
+		newVerifier(t, f.bundle, witwpt.WithReplayCache(failingCache{err: context.Canceled})),
+		expectedAudience(t), witwpt.AuthorizeAny(), witgrpc.WithTrustedTransport(),
+		witgrpc.WithErrorHandler(func(_ context.Context, _ string, err error) { handled <- err }))
+
+	_, err := interceptor(incoming(t, f, makeWPT(t, f.cnfKey, f.validProofClaims())), nil, unaryInfo, okHandler)
+
+	assert.Equal(t, codes.Unavailable, status.Code(err))
+	assert.Error(t, receive(t, handled), "the operator must see the cache failure")
+}
+
+func TestInterceptorRefusesATxnToken(t *testing.T) {
+	// wpt-02 §2 requires tth when a Txn-Token travels with the request, and the
+	// verifier refuses proofs carrying tth, so the call is refused outright.
+	f := newFixture(t)
+	handled := make(chan error, 1)
+	interceptor := unaryInterceptor(t, newVerifier(t, f.bundle), expectedAudience(t),
+		witwpt.AuthorizeAny(), witgrpc.WithTrustedTransport(),
+		witgrpc.WithErrorHandler(func(_ context.Context, _ string, err error) { handled <- err }))
+
+	ctx := incoming(t, f, makeWPT(t, f.cnfKey, f.validProofClaims()))
+	md, _ := metadata.FromIncomingContext(ctx)
+	md = md.Copy()
+	md.Set("txn-token", "txn")
+	_, err := interceptor(metadata.NewIncomingContext(ctx, md), nil, unaryInfo, okHandler)
+
+	assert.Equal(t, codes.Unauthenticated, status.Code(err))
+	var verr *witwpt.Error
+	require.ErrorAs(t, receive(t, handled), &verr)
+	assert.Equal(t, witwpt.StageProof, verr.Stage)
+}
+
 func TestInterceptorReportsAnExpiredDeadline(t *testing.T) {
 	f := newFixture(t)
 	handled := make(chan error, 1)
@@ -681,9 +734,7 @@ func TestInterceptorsRejectInvalidArguments(t *testing.T) {
 		{"nil authorizer", verifier, audience, nil, "witgrpc: no authorizer provided"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := witgrpc.UnaryServerInterceptor(tt.verifier, tt.audience, tt.authorizer)
-			require.EqualError(t, err, tt.err)
-			_, err = witgrpc.StreamServerInterceptor(tt.verifier, tt.audience, tt.authorizer)
+			_, _, err := witgrpc.ServerInterceptors(tt.verifier, tt.audience, tt.authorizer)
 			require.EqualError(t, err, tt.err)
 		})
 	}
@@ -730,6 +781,12 @@ func TestEndToEnd(t *testing.T) {
 	resp2, err := client.UnaryEcho(t.Context(), &echo.EchoRequest{Message: "again"})
 	require.NoError(t, err)
 	assert.Equal(t, f.id.String(), resp2.GetMessage())
+
+	// grpc-go hands the call's outgoing metadata to GetRequestMetadata.
+	ctx := metadata.AppendToOutgoingContext(t.Context(), "txn-token", "txn")
+	_, err = client.UnaryEcho(ctx, &echo.EchoRequest{Message: "txn"})
+	assert.Equal(t, codes.Internal, status.Code(err))
+	assert.ErrorContains(t, err, "Txn-Token")
 }
 
 var _ witsvid.Source = staticSource{}
@@ -744,17 +801,17 @@ func expectedAudience(t *testing.T) witwpt.AudienceMatcher {
 func unaryInterceptor(t *testing.T, verifier *witwpt.Verifier, audience witwpt.AudienceMatcher,
 	authorizer witwpt.Authorizer, opts ...witgrpc.ServerOption) grpc.UnaryServerInterceptor {
 	t.Helper()
-	interceptor, err := witgrpc.UnaryServerInterceptor(verifier, audience, authorizer, opts...)
+	unary, _, err := witgrpc.ServerInterceptors(verifier, audience, authorizer, opts...)
 	require.NoError(t, err)
-	return interceptor
+	return unary
 }
 
 func streamInterceptor(t *testing.T, verifier *witwpt.Verifier, audience witwpt.AudienceMatcher,
 	authorizer witwpt.Authorizer, opts ...witgrpc.ServerOption) grpc.StreamServerInterceptor {
 	t.Helper()
-	interceptor, err := witgrpc.StreamServerInterceptor(verifier, audience, authorizer, opts...)
+	_, stream, err := witgrpc.ServerInterceptors(verifier, audience, authorizer, opts...)
 	require.NoError(t, err)
-	return interceptor
+	return stream
 }
 
 // ctxCache fails the way a network-backed cache does once its context ends.

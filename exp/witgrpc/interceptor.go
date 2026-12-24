@@ -32,8 +32,8 @@ type serverOption func(*serverConfig)
 func (fn serverOption) configureServer(c *serverConfig) { fn(c) }
 
 // WithErrorHandler registers a callback invoked with the reason an RPC was
-// rejected, since the status carries no detail. Verification failures are
-// *witwpt.Error with a Stage; authorization and channel failures are not.
+// rejected, but not for a replay check the caller abandoned. Verification failures
+// are *witwpt.Error with a Stage; authorization and channel failures are not.
 func WithErrorHandler(
 	handler func(ctx context.Context, fullMethod string, err error)) ServerOption {
 	return serverOption(func(c *serverConfig) {
@@ -41,37 +41,26 @@ func WithErrorHandler(
 	})
 }
 
-// UnaryServerInterceptor authenticates and authorizes every unary RPC, health checks
-// included, and fails if an argument is nil. Rejections are Unauthenticated,
-// PermissionDenied or Unavailable; pair it with StreamServerInterceptor.
-func UnaryServerInterceptor(verifier *witwpt.Verifier, audience witwpt.AudienceMatcher,
-	authorizer witwpt.Authorizer, opts ...ServerOption) (grpc.UnaryServerInterceptor, error) {
+// ServerInterceptors returns unary and stream interceptors that authenticate and
+// authorize every RPC, rejecting with Unauthenticated, PermissionDenied or Unavailable.
+// It fails if an argument is nil. Replays are caught only by a shared replay cache.
+func ServerInterceptors(verifier *witwpt.Verifier, audience witwpt.AudienceMatcher,
+	authorizer witwpt.Authorizer, opts ...ServerOption,
+) (grpc.UnaryServerInterceptor, grpc.StreamServerInterceptor, error) {
 	config, err := newServerConfig(verifier, audience, authorizer, opts)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo,
+	unary := func(ctx context.Context, req any, info *grpc.UnaryServerInfo,
 		handler grpc.UnaryHandler) (any, error) {
 		svid, err := authenticate(ctx, info.FullMethod, verifier, audience, authorizer, config)
 		if err != nil {
 			return nil, err
 		}
 		return handler(forHandler(ctx, svid), req)
-	}, nil
-}
-
-// StreamServerInterceptor is the streaming counterpart of UnaryServerInterceptor.
-// It verifies once, at stream open, since a WPT binds a request and defines no
-// stream semantics: a long-lived stream outlives its proof.
-func StreamServerInterceptor(verifier *witwpt.Verifier, audience witwpt.AudienceMatcher,
-	authorizer witwpt.Authorizer, opts ...ServerOption) (grpc.StreamServerInterceptor, error) {
-	config, err := newServerConfig(verifier, audience, authorizer, opts)
-	if err != nil {
-		return nil, err
 	}
-
-	return func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo,
+	stream := func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo,
 		handler grpc.StreamHandler) error {
 		ctx := ss.Context()
 		svid, err := authenticate(ctx, info.FullMethod, verifier, audience, authorizer, config)
@@ -79,7 +68,8 @@ func StreamServerInterceptor(verifier *witwpt.Verifier, audience witwpt.Audience
 			return err
 		}
 		return handler(srv, &wrappedStream{ServerStream: ss, ctx: forHandler(ctx, svid)})
-	}, nil
+	}
+	return unary, stream, nil
 }
 
 func newServerConfig(verifier *witwpt.Verifier, audience witwpt.AudienceMatcher,
@@ -99,39 +89,44 @@ func newServerConfig(verifier *witwpt.Verifier, audience witwpt.AudienceMatcher,
 	return config, nil
 }
 
+// authenticate returns the verified peer, or the status to end the RPC with.
 func authenticate(ctx context.Context, fullMethod string, verifier *witwpt.Verifier,
 	audience witwpt.AudienceMatcher, authorizer witwpt.Authorizer,
 	config *serverConfig) (*witsvid.SVID, error) {
+	svid, code, err := check(ctx, verifier, audience, authorizer, config)
+	if err == nil {
+		return svid, nil
+	}
+	// A replay check the caller abandoned is not a rejection, but a rejection
+	// followed by the caller leaving still is, so the error decides, not ctx.
+	abandoned := errors.Is(err, context.Canceled) && ctx.Err() != nil
+	if config.onError != nil && !abandoned {
+		config.onError(ctx, fullMethod, err)
+	}
+	if ctx.Err() != nil {
+		return nil, status.FromContextError(ctx.Err()).Err()
+	}
+	return nil, status.Error(code, code.String())
+}
+
+// check returns the verified and authorized peer, or the code to reject with and why.
+func check(ctx context.Context, verifier *witwpt.Verifier, audience witwpt.AudienceMatcher,
+	authorizer witwpt.Authorizer, config *serverConfig) (*witsvid.SVID, codes.Code, error) {
 	svid, err := verifyPeer(ctx, verifier, audience, config)
 	if err != nil {
-		// A caller that gave up is not a rejection. An expired deadline still
-		// reaches the handler, since a slow replay cache can cause it.
-		if errors.Is(ctx.Err(), context.Canceled) {
-			return nil, status.FromContextError(ctx.Err()).Err()
-		}
-		if config.onError != nil {
-			config.onError(ctx, fullMethod, err)
-		}
-		if ctx.Err() != nil {
-			return nil, status.FromContextError(ctx.Err()).Err()
-		}
 		var verr *witwpt.Error
 		if errors.As(err, &verr) && verr.Stage == witwpt.StageReplayCache {
-			return nil, status.Error(codes.Unavailable, "unavailable")
+			return nil, codes.Unavailable, err
 		}
 		// Matches grpc-go's own use of Unauthenticated when per-RPC credentials
 		// fail its transport-security check.
-		return nil, status.Error(codes.Unauthenticated, "unauthenticated")
+		return nil, codes.Unauthenticated, err
 	}
-
 	if err := authorizer(svid); err != nil {
-		if config.onError != nil {
-			config.onError(ctx, fullMethod,
-				wrapErr(fmt.Errorf("peer %s is not authorized: %w", svid.ID, err)))
-		}
-		return nil, status.Error(codes.PermissionDenied, "permission denied")
+		return nil, codes.PermissionDenied,
+			wrapErr(fmt.Errorf("peer %s is not authorized: %w", svid.ID, err))
 	}
-	return svid, nil
+	return svid, codes.OK, nil
 }
 
 func verifyPeer(ctx context.Context, verifier *witwpt.Verifier,
@@ -168,6 +163,9 @@ func verifyPeer(ctx context.Context, verifier *witwpt.Verifier,
 	proofToken, err := wptCredential(authorization)
 	if err != nil {
 		return nil, &witwpt.Error{Stage: witwpt.StageProof, Err: err}
+	}
+	if len(md.Get(metadataKeyTxnToken)) > 0 {
+		return nil, &witwpt.Error{Stage: witwpt.StageProof, Err: errTxnToken}
 	}
 
 	return verifier.Verify(ctx, witToken, proofToken, audience)

@@ -3,9 +3,9 @@
 //
 // A client passes NewPerRPCCredentials to grpc.WithPerRPCCredentials, which
 // attaches the credential and a freshly minted proof to every call including
-// streams. A server installs UnaryServerInterceptor and StreamServerInterceptor,
-// which verify both, authorize the peer, and place the verified credential in the
-// handler's context.
+// streams. A server installs both interceptors from ServerInterceptors, which
+// verify both tokens, authorize the peer, and place the verified credential in
+// the handler's context, removing the tokens from its metadata.
 //
 // # gRPC carriage is not specified
 //
@@ -18,11 +18,12 @@
 // guaranteed.
 //
 // Because the proof occupies "authorization", these credentials cannot be
-// combined with other per-RPC credentials that set it, such as OAuth: grpc-go
-// would send both values, and the server rejects the call.
+// combined with other per-RPC credentials that set it, such as OAuth. Set at dial
+// time, the last one registered silently replaces the others' value; set as a
+// call option, both values are sent and the server rejects the call.
 //
 // The WIT-SVID and its proof must travel over a server-authenticated TLS
-// connection (draft-ietf-wimse-workload-creds §9.5), such as the one
+// connection (draft-ietf-wimse-workload-creds-02 §9.5), such as the one
 // spiffegrpc/grpccredentials provides.
 package witgrpc
 
@@ -35,13 +36,14 @@ import (
 	"github.com/spiffe/go-spiffe/v2/exp/witwpt"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
 
 const (
 	// MetadataKeyWIT carries the WIT-SVID's compact serialization. It is the
 	// registered "Workload-Identity-Token" HTTP header name
-	// (draft-ietf-wimse-workload-creds §5.1.1) lowercased, since HTTP/2 forbids
+	// (draft-ietf-wimse-workload-creds-02 §5.1.1) lowercased, since HTTP/2 forbids
 	// uppercase header names and gRPC metadata keys are normalized to lowercase.
 	MetadataKeyWIT = "workload-identity-token"
 
@@ -50,7 +52,15 @@ const (
 	AuthScheme = "WPT"
 )
 
-const metadataKeyAuthorization = "authorization"
+const (
+	metadataKeyAuthorization = "authorization"
+
+	// A proof for a call carrying a Transaction Token must bind it with tth
+	// (wpt-02 §2), which Mint and Verify do not support.
+	metadataKeyTxnToken = "txn-token"
+)
+
+var errTxnToken = errors.New("binding a Txn-Token to the proof is not supported")
 
 // ClientOption configures the client side of WIT authentication.
 type ClientOption interface {
@@ -97,12 +107,15 @@ type perRPCCredentials struct {
 }
 
 // GetRequestMetadata implements credentials.PerRPCCredentials, minting for the
-// audience grpc-go computed. Errors are statuses: Unavailable when no proof could
-// be produced, Unauthenticated for a non-private channel.
+// audience grpc-go computed. Errors are statuses: Unavailable when no proof could be
+// produced, Unauthenticated for a non-private channel, Internal for a call it cannot bind.
 func (c *perRPCCredentials) GetRequestMetadata(ctx context.Context,
 	uri ...string) (map[string]string, error) {
 	if len(uri) == 0 || uri[0] == "" {
 		return nil, status.Error(codes.Internal, "witgrpc: no audience supplied for this call")
+	}
+	if md, ok := metadata.FromOutgoingContext(ctx); ok && len(md.Get(metadataKeyTxnToken)) > 0 {
+		return nil, status.Error(codes.Internal, wrapErr(errTxnToken).Error())
 	}
 
 	// Checked before minting: grpc-go's own check passes a connection that
