@@ -5,6 +5,7 @@
 // * bundle/witbundle - WIT trust bundles
 // * witwpt - Workload Proof Token protocol, transport neutral
 // * withttp - WIT-SVID authentication for net/http
+// * witgrpc - WIT-SVID authentication for grpc-go
 //
 // Note: Code herein may be subject to breaking changes, and should not be
 // considered stable

@@ -89,6 +89,11 @@ func TestAdaptMatcher(t *testing.T) {
 	require.EqualError(t, err, `unexpected ID "spiffe://example.org/other"`)
 }
 
+func TestAdaptMatcherWithoutAMatcherRefuses(t *testing.T) {
+	err := witwpt.AdaptMatcher(nil)(&witsvid.SVID{ID: spiffeid.RequireFromString("spiffe://example.org/a")})
+	require.EqualError(t, err, "witwpt: no matcher to authorize with")
+}
+
 func TestAuthorizersRejectNilCredential(t *testing.T) {
 	require.EqualError(t, witwpt.AuthorizeAny()(nil), "witwpt: no WIT-SVID to authorize")
 	require.EqualError(t, witwpt.AuthorizeID(spiffeid.RequireFromString("spiffe://example.org/a"))(nil),
