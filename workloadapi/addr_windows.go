@@ -19,7 +19,7 @@ func parseTargetFromURLAddrOS(u *url.URL) (string, error) {
 			return "", errors.New("workload endpoint named pipe URI must be opaque")
 		case u.Opaque == "":
 			return "", errors.New("workload endpoint named pipe URI must include an opaque part")
-		case u.RawQuery != "":
+		case u.RawQuery != "" || u.ForceQuery:
 			return "", errors.New("workload endpoint named pipe URI must not include query values")
 		case u.Fragment != "":
 			return "", errors.New("workload endpoint named pipe URI must not include a fragment")

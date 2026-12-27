@@ -77,6 +77,18 @@ func TestValidateAddress(t *testing.T) {
 			addr: "tcp://1.2.3.4:5",
 			err:  "",
 		},
+		{
+			addr: "tcp://1.2.3.4:0",
+			err:  "workload endpoint tcp socket URI host component must include a valid port",
+		},
+		{
+			addr: "tcp://1.2.3.4:65536",
+			err:  "workload endpoint tcp socket URI host component must include a valid port",
+		},
+		{
+			addr: "tcp://1.2.3.4:5?",
+			err:  "workload endpoint tcp socket URI must not include query values",
+		},
 	}
 	testCases = append(testCases, validateAddressCasesOS()...)
 

@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"strconv"
 )
 
 const (
@@ -65,7 +66,7 @@ func parseTCPTarget(u *url.URL) (string, error) {
 		return "", errors.New("broker endpoint tcp socket URI must include a host")
 	case u.Path != "":
 		return "", errors.New("broker endpoint tcp socket URI must not include a path")
-	case u.RawQuery != "":
+	case u.RawQuery != "" || u.ForceQuery:
 		return "", errors.New("broker endpoint tcp socket URI must not include query values")
 	case u.Fragment != "":
 		return "", errors.New("broker endpoint tcp socket URI must not include a fragment")
@@ -78,6 +79,12 @@ func parseTCPTarget(u *url.URL) (string, error) {
 	port := u.Port()
 	if port == "" {
 		return "", errors.New("broker endpoint tcp socket URI host component must include a port")
+	}
+	// url.Parse only checks that the port is numeric, so a port that
+	// cannot be dialed (0 or above 65535) would otherwise pass
+	// validation and only fail when the endpoint is dialed.
+	if portNum, err := strconv.ParseUint(port, 10, 16); err != nil || portNum == 0 {
+		return "", errors.New("broker endpoint tcp socket URI host component must include a valid port")
 	}
 
 	return "dns:///" + net.JoinHostPort(host, port), nil
@@ -93,7 +100,7 @@ func parseUnixTarget(u *url.URL) (string, error) {
 		return "", errors.New("broker endpoint unix socket URI must not include an authority")
 	case u.Path == "":
 		return "", errors.New("broker endpoint unix socket URI must include a path")
-	case u.RawQuery != "":
+	case u.RawQuery != "" || u.ForceQuery:
 		return "", errors.New("broker endpoint unix socket URI must not include query values")
 	case u.Fragment != "":
 		return "", errors.New("broker endpoint unix socket URI must not include a fragment")
