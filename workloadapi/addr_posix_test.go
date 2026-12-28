@@ -32,5 +32,9 @@ func validateAddressCasesOS() []validateAddressCase {
 			addr: "unix:///foo?",
 			err:  "workload endpoint unix socket URI must not include query values",
 		},
+		{
+			addr: "unix:///foo#",
+			err:  "workload endpoint unix socket URI must not include a fragment",
+		},
 	}
 }

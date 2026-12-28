@@ -133,6 +133,18 @@ func TestValidateAddress(t *testing.T) {
 			addr: "unix:///foo?",
 			err:  "broker endpoint unix socket URI must not include query values",
 		},
+		{
+			addr: "tcp://1.2.3.4:65535",
+			err:  "",
+		},
+		{
+			addr: "tcp://1.2.3.4:5#",
+			err:  "broker endpoint tcp socket URI must not include a fragment",
+		},
+		{
+			addr: "unix:///foo#",
+			err:  "broker endpoint unix socket URI must not include a fragment",
+		},
 	}
 
 	for _, testCase := range testCases {

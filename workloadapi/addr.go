@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 )
 
 const (
@@ -33,6 +34,18 @@ func TargetFromAddress(addr string) (string, error) {
 	u, err := url.Parse(addr)
 	if err != nil {
 		return "", errors.New("workload endpoint socket is not a valid URI: " + err.Error())
+	}
+	// url.Parse drops an empty fragment, so a trailing "#" would slip
+	// past the fragment checks below; refuse it on the raw address.
+	if strings.Contains(addr, "#") && u.Fragment == "" {
+		switch u.Scheme {
+		case "tcp":
+			return "", errors.New("workload endpoint tcp socket URI must not include a fragment")
+		case "unix":
+			return "", errors.New("workload endpoint unix socket URI must not include a fragment")
+		case "npipe":
+			return "", errors.New("workload endpoint named pipe URI must not include a fragment")
+		}
 	}
 	return parseTargetFromURLAddr(u)
 }
