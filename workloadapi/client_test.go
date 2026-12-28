@@ -107,17 +107,17 @@ func TestWatchX509Bundles(t *testing.T) {
 	wl := fakeworkloadapi.New(t)
 	defer wl.Stop()
 
-	backoffStrategy := &testBackoffStrategy{}
-
-	c, err := New(context.Background(), WithAddr(wl.Addr()), WithBackoffStrategy(backoffStrategy))
-	require.NoError(t, err)
-	defer c.Close()
-
 	var wg sync.WaitGroup
 	defer wg.Wait()
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
+
+	backoffStrategy := newTestBackoffStrategy(ctx)
+
+	c, err := New(context.Background(), WithAddr(wl.Addr()), WithBackoffStrategy(backoffStrategy))
+	require.NoError(t, err)
+	defer c.Close()
 
 	tw := newTestWatcher(t)
 	wg.Add(1)
@@ -134,6 +134,7 @@ func TestWatchX509Bundles(t *testing.T) {
 	// test first update
 	ca1 := test.NewCA(t, td)
 	wl.SetX509Bundles(ca1.X509Bundle())
+	backoffStrategy.Resume()
 
 	tw.WaitForUpdates(1)
 
@@ -155,6 +156,11 @@ func TestWatchX509Bundles(t *testing.T) {
 	wl.Stop()
 	tw.WaitForUpdates(1)
 	assert.Len(t, tw.Errors(), 2)
+
+	// The watcher is notified of the error before the client backs off, so
+	// wait for the watch to return before counting the backoffs.
+	cancel()
+	wg.Wait()
 
 	// Assert that there was the expected number of backoffs.
 	assert.Equal(t, 2, backoffStrategy.BackedOff())
@@ -223,13 +229,13 @@ func TestWatchX509Context(t *testing.T) {
 	wl := fakeworkloadapi.New(t)
 	defer wl.Stop()
 
-	backoffStrategy := &testBackoffStrategy{}
+	ctx, cancel := context.WithCancel(context.Background())
+	backoffStrategy := newTestBackoffStrategy(ctx)
 
 	c, err := New(context.Background(), WithAddr(wl.Addr()), WithBackoffStrategy(backoffStrategy))
 	require.NoError(t, err)
 	defer c.Close()
 
-	ctx, cancel := context.WithCancel(context.Background())
 	tw := newTestWatcher(t)
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -258,6 +264,7 @@ func TestWatchX509Context(t *testing.T) {
 		FederatedBundles: []*x509bundle.Bundle{federatedCA.X509Bundle()},
 	}
 	wl.SetX509SVIDResponse(resp)
+	backoffStrategy.Resume()
 
 	tw.WaitForUpdates(1)
 
@@ -464,11 +471,12 @@ func TestWithSlogger(t *testing.T) {
 	buf := new(bytes.Buffer)
 	log := slog.New(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
-	c, err := New(context.Background(), WithAddr(wl.Addr()), WithBackoffStrategy(&testBackoffStrategy{}), WithSlogger(log))
+	ctx, cancel := context.WithCancel(context.Background())
+
+	c, err := New(context.Background(), WithAddr(wl.Addr()), WithBackoffStrategy(newTestBackoffStrategy(ctx)), WithSlogger(log))
 	require.NoError(t, err)
 	defer c.Close()
 
-	ctx, cancel := context.WithCancel(context.Background())
 	tw := newTestWatcher(t)
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -490,17 +498,17 @@ func TestWatchJWTBundles(t *testing.T) {
 	wl := fakeworkloadapi.New(t)
 	defer wl.Stop()
 
-	backoffStrategy := &testBackoffStrategy{}
-
-	c, err := New(context.Background(), WithAddr(wl.Addr()), WithBackoffStrategy(backoffStrategy))
-	require.NoError(t, err)
-	defer c.Close()
-
 	var wg sync.WaitGroup
 	defer wg.Wait()
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
+
+	backoffStrategy := newTestBackoffStrategy(ctx)
+
+	c, err := New(context.Background(), WithAddr(wl.Addr()), WithBackoffStrategy(backoffStrategy))
+	require.NoError(t, err)
+	defer c.Close()
 
 	tw := newTestWatcher(t)
 	wg.Add(1)
@@ -517,6 +525,7 @@ func TestWatchJWTBundles(t *testing.T) {
 	// test first update
 	ca1 := test.NewCA(t, td)
 	wl.SetJWTBundles(ca1.JWTBundle())
+	backoffStrategy.Resume()
 
 	tw.WaitForUpdates(1)
 
@@ -538,6 +547,11 @@ func TestWatchJWTBundles(t *testing.T) {
 	wl.Stop()
 	tw.WaitForUpdates(1)
 	assert.Len(t, tw.Errors(), 2)
+
+	// The watcher is notified of the error before the client backs off, so
+	// wait for the watch to return before counting the backoffs.
+	cancel()
+	wg.Wait()
 
 	// Assert that there was the expected number of backoffs.
 	assert.Equal(t, 2, backoffStrategy.BackedOff())
@@ -726,25 +740,46 @@ func (w *testWatcher) WaitForUpdates(expectedNumUpdates int) {
 	}
 }
 
+// testBackoffStrategy creates backoffs that hold the client until the test
+// calls Resume or the context is done. A watch never retries on its own, so
+// the tests control when the client retries instead of depending on timing.
 type testBackoffStrategy struct {
-	backedOff int32
+	ctx       context.Context
+	resume    chan struct{}
+	backedOff atomic.Int32
+}
+
+func newTestBackoffStrategy(ctx context.Context) *testBackoffStrategy {
+	return &testBackoffStrategy{
+		ctx:    ctx,
+		resume: make(chan struct{}, 1),
+	}
 }
 
 func (s *testBackoffStrategy) NewBackoff() Backoff {
-	return testBackoff{backedOff: &s.backedOff}
+	return testBackoff{strategy: s}
+}
+
+// Resume lets the client retry after its current or next backoff.
+func (s *testBackoffStrategy) Resume() {
+	s.resume <- struct{}{}
 }
 
 func (s *testBackoffStrategy) BackedOff() int {
-	return int(atomic.LoadInt32(&s.backedOff))
+	return int(s.backedOff.Load())
 }
 
 type testBackoff struct {
-	backedOff *int32
+	strategy *testBackoffStrategy
 }
 
 func (b testBackoff) Next() time.Duration {
-	atomic.AddInt32(b.backedOff, 1)
-	return time.Millisecond * 200
+	b.strategy.backedOff.Add(1)
+	select {
+	case <-b.strategy.resume:
+	case <-b.strategy.ctx.Done():
+	}
+	return 0
 }
 
 func (b testBackoff) Reset() {}
