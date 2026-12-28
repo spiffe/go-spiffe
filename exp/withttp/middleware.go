@@ -31,8 +31,8 @@ type serverOption func(*serverConfig)
 func (fn serverOption) configureServer(c *serverConfig) { fn(c) }
 
 // WithErrorHandler registers a callback invoked with the reason a request was
-// rejected, since the caller is told only the status. Verification failures are
-// *witwpt.Error with a Stage; see Middleware for the others.
+// rejected, but not for a replay check the caller abandoned. Verification failures
+// are *witwpt.Error with a Stage; authorization and channel failures are not.
 func WithErrorHandler(handler func(r *http.Request, err error)) ServerOption {
 	return serverOption(func(c *serverConfig) {
 		c.onError = handler
@@ -46,8 +46,8 @@ func WithErrorHandler(handler func(r *http.Request, err error)) ServerOption {
 //
 // A rejected request gets an empty body and a status by cause:
 //   - 400: invalid WIT-SVID (workload-creds-02 §5.2 advises against 401 for it)
-//   - 401 with a WPT challenge: invalid proof, no credentials at all, or a
-//     Txn-Token the proof cannot bind (wpt-02 §2.1)
+//   - 401 with a WPT challenge (wpt-02 §2.1): invalid proof, no credentials at
+//     all, or a Txn-Token the proof cannot bind
 //   - 403: authorizer refusal, or ErrInsecureTransport
 //   - 503: replay cache failure
 //   - 500: any other verification error
@@ -71,7 +71,9 @@ func Middleware(verifier *witwpt.Verifier, audience witwpt.AudienceMatcher,
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			svid, status, err := authenticate(r, verifier, audience, authorizer, config)
 			if err != nil {
-				if config.onError != nil {
+				// A replay check the caller abandoned is not a rejection.
+				abandoned := r.Context().Err() != nil && errors.Is(err, r.Context().Err())
+				if config.onError != nil && !abandoned {
 					config.onError(r, err)
 				}
 				if status == http.StatusUnauthorized {

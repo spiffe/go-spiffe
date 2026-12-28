@@ -128,3 +128,15 @@ type authInfoWrapper struct {
 func (w authInfoWrapper) PeerID() (spiffeid.ID, bool) {
 	return w.peerID, !w.peerID.IsZero()
 }
+
+// GetCommonAuthInfo forwards the wrapped AuthInfo's security level, which the
+// embedded interface hides; credentials.CheckSecurityLevel passes any connection
+// that reports none.
+func (w authInfoWrapper) GetCommonAuthInfo() credentials.CommonAuthInfo {
+	if info, ok := w.AuthInfo.(interface {
+		GetCommonAuthInfo() credentials.CommonAuthInfo
+	}); ok {
+		return info.GetCommonAuthInfo()
+	}
+	return credentials.CommonAuthInfo{}
+}

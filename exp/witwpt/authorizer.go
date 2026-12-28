@@ -46,6 +46,9 @@ func AdaptMatcher(matcher spiffeid.Matcher) Authorizer {
 		if svid == nil {
 			return wrapErr(errors.New("no WIT-SVID to authorize"))
 		}
+		if matcher == nil {
+			return wrapErr(errors.New("no matcher to authorize with"))
+		}
 		return matcher(svid.ID)
 	})
 }

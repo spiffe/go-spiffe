@@ -243,6 +243,73 @@ func TestMiddlewareRefusesATxnToken(t *testing.T) {
 	assert.Equal(t, witwpt.StageProof, verr.Stage)
 }
 
+func TestMiddlewareReportsARefusalTheCallerThenCanceled(t *testing.T) {
+	// Canceling must not hide a genuine rejection from the operator.
+	f := newFixture(t)
+	var handled error
+	stranger := spiffeid.RequireFromString("spiffe://example.org/someone-else")
+	handler := newMiddleware(t, newVerifier(t, f.bundle), expectedAudience(t),
+		witwpt.AuthorizeID(stranger), withttp.WithTrustedTransport(),
+		withttp.WithErrorHandler(func(_ *http.Request, err error) { handled = err }),
+	)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("the handler must not run")
+	}))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	request := httptest.NewRequestWithContext(ctx, "GET", serverAudience+"/v2/orders", nil)
+	request.Header.Set(withttp.HeaderWIT, f.svid.Marshal())
+	request.Header.Set("Authorization", "WPT "+makeWPT(t, f.cnfKey, f.validProofClaims()))
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+
+	assert.Equal(t, http.StatusForbidden, recorder.Code)
+	assert.ErrorContains(t, handled, "is not authorized")
+}
+
+func TestMiddlewareReportsACacheCanceledByItself(t *testing.T) {
+	// A cache whose own context ends, while the client waits, is an outage.
+	f := newFixture(t)
+	var handled error
+	handler := newMiddleware(t,
+		newVerifier(t, f.bundle, witwpt.WithReplayCache(failingCache{err: context.Canceled})),
+		expectedAudience(t), witwpt.AuthorizeAny(), withttp.WithTrustedTransport(),
+		withttp.WithErrorHandler(func(_ *http.Request, err error) { handled = err }),
+	)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("the handler must not run")
+	}))
+
+	request := httptest.NewRequest("GET", serverAudience+"/v2/orders", nil)
+	request.Header.Set(withttp.HeaderWIT, f.svid.Marshal())
+	request.Header.Set("Authorization", "WPT "+makeWPT(t, f.cnfKey, f.validProofClaims()))
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+
+	assert.Equal(t, http.StatusServiceUnavailable, recorder.Code)
+	assert.Error(t, handled, "the operator must see the cache failure")
+}
+
+func TestMiddlewareDoesNotReportAnAbandonedReplayCheck(t *testing.T) {
+	f := newFixture(t)
+	var handled error
+	handler := newMiddleware(t,
+		newVerifier(t, f.bundle, witwpt.WithReplayCache(failingCache{err: context.Canceled})),
+		expectedAudience(t), witwpt.AuthorizeAny(), withttp.WithTrustedTransport(),
+		withttp.WithErrorHandler(func(_ *http.Request, err error) { handled = err }),
+	)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("the handler must not run")
+	}))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	request := httptest.NewRequestWithContext(ctx, "GET", serverAudience+"/v2/orders", nil)
+	request.Header.Set(withttp.HeaderWIT, f.svid.Marshal())
+	request.Header.Set("Authorization", "WPT "+makeWPT(t, f.cnfKey, f.validProofClaims()))
+	handler.ServeHTTP(httptest.NewRecorder(), request)
+
+	assert.NoError(t, handled, "a caller giving up during the replay check is not a rejection")
+}
+
 func TestMiddlewareAuthorizerDenial(t *testing.T) {
 	f := newFixture(t)
 	proof := makeWPT(t, f.cnfKey, f.validProofClaims())
