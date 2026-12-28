@@ -21,7 +21,7 @@ func parseTargetFromURLAddrOS(u *url.URL) (string, error) {
 			return "", errors.New("workload endpoint unix socket URI must not include user info")
 		case u.Host == "" && u.Path == "":
 			return "", errors.New("workload endpoint unix socket URI must include a path")
-		case u.RawQuery != "":
+		case u.RawQuery != "" || u.ForceQuery:
 			return "", errors.New("workload endpoint unix socket URI must not include query values")
 		case u.Fragment != "":
 			return "", errors.New("workload endpoint unix socket URI must not include a fragment")

@@ -29,7 +29,15 @@ func validateAddressCasesOS() []validateAddressCase {
 			err:  "workload endpoint named pipe URI must not include query values",
 		},
 		{
+			addr: "npipe:pipeName?",
+			err:  "workload endpoint named pipe URI must not include query values",
+		},
+		{
 			addr: "npipe:pipeName#fragment",
+			err:  "workload endpoint named pipe URI must not include a fragment",
+		},
+		{
+			addr: "npipe:pipeName#",
 			err:  "workload endpoint named pipe URI must not include a fragment",
 		},
 	}

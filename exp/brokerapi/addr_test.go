@@ -82,6 +82,18 @@ func TestValidateAddress(t *testing.T) {
 			err:  "",
 		},
 		{
+			addr: "tcp://1.2.3.4:0",
+			err:  "broker endpoint tcp socket URI host component must include a valid port",
+		},
+		{
+			addr: "tcp://1.2.3.4:65536",
+			err:  "broker endpoint tcp socket URI host component must include a valid port",
+		},
+		{
+			addr: "tcp://1.2.3.4:5?",
+			err:  "broker endpoint tcp socket URI must not include query values",
+		},
+		{
 			addr: "tcp://broker.example.com:8443",
 			err:  "",
 		},
@@ -116,6 +128,22 @@ func TestValidateAddress(t *testing.T) {
 		{
 			addr: "unix:///path/to/broker.sock",
 			err:  "",
+		},
+		{
+			addr: "unix:///foo?",
+			err:  "broker endpoint unix socket URI must not include query values",
+		},
+		{
+			addr: "tcp://1.2.3.4:65535",
+			err:  "",
+		},
+		{
+			addr: "tcp://1.2.3.4:5#",
+			err:  "broker endpoint tcp socket URI must not include a fragment",
+		},
+		{
+			addr: "unix:///foo#",
+			err:  "broker endpoint unix socket URI must not include a fragment",
 		},
 	}
 
