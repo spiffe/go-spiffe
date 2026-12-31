@@ -471,6 +471,9 @@ func (b *Bundle) Marshal() ([]byte, error) {
 	}
 
 	for _, keyID := range slices.Sorted(maps.Keys(b.jwtAuthorities)) {
+		if keyID == "" {
+			return nil, wrapSpiffebundleErr(errors.New("keyID cannot be empty"))
+		}
 		jwtAuthority := b.jwtAuthorities[keyID]
 		jwks.Keys = append(jwks.Keys, jose.JSONWebKey{
 			Key:   jwtAuthority,
@@ -480,6 +483,9 @@ func (b *Bundle) Marshal() ([]byte, error) {
 	}
 
 	for _, keyID := range slices.Sorted(maps.Keys(b.witAuthorities)) {
+		if keyID == "" {
+			return nil, wrapSpiffebundleErr(errors.New("keyID cannot be empty"))
+		}
 		witAuthority := b.witAuthorities[keyID]
 		jwks.Keys = append(jwks.Keys, jose.JSONWebKey{
 			Key:   witAuthority,

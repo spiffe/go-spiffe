@@ -299,6 +299,25 @@ func TestMarshalEmptyBundle(t *testing.T) {
 	assert.Empty(t, keys)
 }
 
+func TestMarshalEmptyKeyID(t *testing.T) {
+	key := test.NewEC256Key(t).Public()
+
+	t.Run("FromJWTAuthorities", func(t *testing.T) {
+		b := jwtbundle.FromJWTAuthorities(td, map[string]crypto.PublicKey{"": key})
+		out, err := b.Marshal()
+		require.EqualError(t, err, "jwtbundle: keyID cannot be empty")
+		require.Nil(t, out)
+	})
+
+	t.Run("SetJWTAuthorities", func(t *testing.T) {
+		b := jwtbundle.New(td)
+		b.SetJWTAuthorities(map[string]crypto.PublicKey{"": key, "key-1": key})
+		out, err := b.Marshal()
+		require.EqualError(t, err, "jwtbundle: keyID cannot be empty")
+		require.Nil(t, out)
+	})
+}
+
 func TestGetJWTBundleForTrustDomain(t *testing.T) {
 	b := jwtbundle.New(td)
 	b1, err := b.GetJWTBundleForTrustDomain(td)
