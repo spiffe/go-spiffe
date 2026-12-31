@@ -331,6 +331,40 @@ func TestMarshalEmpty(t *testing.T) {
 	assert.True(t, bundle.Equal(parsed))
 }
 
+func TestMarshalEmptyKeyID(t *testing.T) {
+	key := test.NewEC256Key(t).Public()
+
+	t.Run("FromJWTAuthorities", func(t *testing.T) {
+		b := spiffebundle.FromJWTAuthorities(td, map[string]crypto.PublicKey{"": key})
+		out, err := b.Marshal()
+		require.EqualError(t, err, "spiffebundle: keyID cannot be empty")
+		require.Nil(t, out)
+	})
+
+	t.Run("SetJWTAuthorities", func(t *testing.T) {
+		b := spiffebundle.New(td)
+		b.SetJWTAuthorities(map[string]crypto.PublicKey{"": key, "key-1": key})
+		out, err := b.Marshal()
+		require.EqualError(t, err, "spiffebundle: keyID cannot be empty")
+		require.Nil(t, out)
+	})
+
+	t.Run("FromWITAuthorities", func(t *testing.T) {
+		b := spiffebundle.FromWITAuthorities(td, map[string]crypto.PublicKey{"": key})
+		out, err := b.Marshal()
+		require.EqualError(t, err, "spiffebundle: keyID cannot be empty")
+		require.Nil(t, out)
+	})
+
+	t.Run("SetWITAuthorities", func(t *testing.T) {
+		b := spiffebundle.New(td)
+		b.SetWITAuthorities(map[string]crypto.PublicKey{"": key, "key-1": key})
+		out, err := b.Marshal()
+		require.EqualError(t, err, "spiffebundle: keyID cannot be empty")
+		require.Nil(t, out)
+	})
+}
+
 func TestX509Bundle(t *testing.T) {
 	sb := spiffebundle.New(td)
 	sb.AddX509Authority(x509Cert1)

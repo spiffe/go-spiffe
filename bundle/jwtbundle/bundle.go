@@ -169,6 +169,9 @@ func (b *Bundle) Marshal() ([]byte, error) {
 
 	jwks := jose.JSONWebKeySet{Keys: make([]jose.JSONWebKey, 0, len(b.jwtAuthorities))}
 	for _, keyID := range slices.Sorted(maps.Keys(b.jwtAuthorities)) {
+		if keyID == "" {
+			return nil, wrapJwtbundleErr(errors.New("keyID cannot be empty"))
+		}
 		jwtAuthority := b.jwtAuthorities[keyID]
 		jwks.Keys = append(jwks.Keys, jose.JSONWebKey{
 			Key:   jwtAuthority,
