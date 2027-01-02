@@ -14,12 +14,15 @@ import (
 	"github.com/spiffe/go-spiffe/v2/bundle/x509bundle"
 	"github.com/spiffe/go-spiffe/v2/internal/test"
 	"github.com/spiffe/go-spiffe/v2/internal/test/fakeworkloadapi"
+	"github.com/spiffe/go-spiffe/v2/logger"
 	"github.com/spiffe/go-spiffe/v2/proto/spiffe/workload"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"github.com/spiffe/go-spiffe/v2/svid/jwtsvid"
 	"github.com/spiffe/go-spiffe/v2/svid/x509svid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 var (
@@ -783,3 +786,32 @@ func (b testBackoff) Next() time.Duration {
 }
 
 func (b testBackoff) Reset() {}
+
+func TestHandleWatchError(t *testing.T) {
+	c := &Client{config: clientConfig{log: logger.Null}}
+
+	t.Run("retries on server-sent Canceled while caller context is active", func(t *testing.T) {
+		bo := newTestBackoffStrategy(t.Context())
+		bo.Resume()
+		err := c.handleWatchError(t.Context(), status.Error(codes.Canceled, "server canceled"), bo.NewBackoff())
+		require.NoError(t, err)
+		require.Equal(t, 1, bo.BackedOff())
+	})
+
+	t.Run("stops when caller context is canceled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		bo := newTestBackoffStrategy(t.Context())
+		err := c.handleWatchError(ctx, status.Error(codes.Canceled, "context canceled"), bo.NewBackoff())
+		require.ErrorIs(t, err, context.Canceled)
+		require.Equal(t, 0, bo.BackedOff())
+	})
+
+	t.Run("stops on InvalidArgument", func(t *testing.T) {
+		bo := newTestBackoffStrategy(t.Context())
+		want := status.Error(codes.InvalidArgument, "missing security header")
+		err := c.handleWatchError(t.Context(), want, bo.NewBackoff())
+		require.ErrorIs(t, err, want)
+		require.Equal(t, 0, bo.BackedOff())
+	})
+}

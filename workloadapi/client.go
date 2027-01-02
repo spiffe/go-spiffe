@@ -541,11 +541,11 @@ func (c *Client) newConn(ctx context.Context) (*grpc.ClientConn, error) {
 }
 
 func (c *Client) handleWatchError(ctx context.Context, err error, backoff Backoff) error {
-	code := status.Code(err)
-	if code == codes.Canceled {
-		return err
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 
+	code := status.Code(err)
 	if code == codes.InvalidArgument {
 		c.config.log.Errorf("Canceling watch: %v", err)
 		return err
